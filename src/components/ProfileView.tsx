@@ -1,0 +1,392 @@
+import { useState } from 'react';
+import {
+  Bookmark,
+  Check,
+  Edit3,
+  Film,
+  Heart,
+  LogIn,
+  LogOut,
+  Play,
+  Plus,
+} from 'lucide-react';
+import { formatCompactCount } from '../data/seedVideos';
+import { updateUserProfile } from '../services/supabaseService';
+import type { Creator, VideoItem } from '../types';
+import { CreatorAvatar } from './CreatorAvatar';
+import { PWAInstallButton } from './PWAInstallButton';
+
+interface ProfileViewProps {
+  authUserId: string | null;
+  authEmail: string | null;
+  currentProfile: Creator | null;
+  videos: VideoItem[];
+  followedCreatorIds: string[];
+  onProfileUpdated: (creator: Creator) => void;
+  onRequireAuth: (reason?: string) => void;
+  onSignOut: () => void;
+  onSelectVideo: (videoId: string) => void;
+  onOpenUpload: () => void;
+}
+
+type ProfileTab = 'videos' | 'liked' | 'saved';
+
+export function ProfileView({
+  authUserId,
+  authEmail,
+  currentProfile,
+  videos,
+  followedCreatorIds,
+  onProfileUpdated,
+  onRequireAuth,
+  onSignOut,
+  onSelectVideo,
+  onOpenUpload,
+}: ProfileViewProps) {
+  const [activeTab, setActiveTab] = useState<ProfileTab>('videos');
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState(currentProfile?.displayName ?? '');
+  const [editHandle, setEditHandle] = useState(currentProfile?.handle ?? '');
+  const [editBio, setEditBio] = useState(currentProfile?.bio ?? '');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const myVideos = authUserId
+    ? videos.filter((v) => v.creator.id === authUserId)
+    : [];
+  const likedVideos = videos.filter((v) => v.likedByMe);
+  const savedVideos = videos.filter((v) => v.bookmarkedByMe);
+
+  const displayedVideos =
+    activeTab === 'videos'
+      ? myVideos
+      : activeTab === 'liked'
+      ? likedVideos
+      : savedVideos;
+
+  const totalUserLikes = myVideos.reduce((acc, v) => acc + v.likes, 0);
+
+  const startEditing = () => {
+    setEditName(currentProfile?.displayName ?? '');
+    setEditHandle(currentProfile?.handle ?? '');
+    setEditBio(currentProfile?.bio ?? '');
+    setEditError(null);
+    setEditing(true);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authUserId) return;
+    setSavingProfile(true);
+    setEditError(null);
+    try {
+      const { creator, error } = await updateUserProfile(authUserId, {
+        displayName: editName,
+        handle: editHandle,
+        bio: editBio,
+      });
+      if (error || !creator) {
+        setEditError(error ?? 'Could not update profile.');
+        return;
+      }
+      onProfileUpdated(creator);
+      setEditing(false);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  return (
+    <section
+      aria-label="User profile"
+      className="h-full w-full overflow-y-auto bg-black text-white pb-20 lg:pb-8"
+    >
+      <div className="max-w-3xl mx-auto px-4 pt-4">
+        <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-white/8">
+          <span className="text-sm font-display font-bold tracking-tight text-white">
+            Global Video
+          </span>
+          <div className="flex items-center gap-2">
+            <PWAInstallButton compact />
+            {authUserId ? (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="min-h-[36px] px-3 rounded-lg text-xs font-medium text-white/65 hover:text-white hover:bg-white/5 flex items-center gap-1.5"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Log out</span>
+              </button>
+            ) : (
+              <span className="text-xs text-white/50">Profile</span>
+            )}
+          </div>
+        </div>
+
+        {/* Signed-out state vs Signed-in profile */}
+        {!authUserId || !currentProfile ? (
+          <div className="py-8 px-4 rounded-2xl bg-[#0A0B0F] border border-white/10 text-center space-y-4">
+            <img
+              src="/icon.svg"
+              alt=""
+              aria-hidden="true"
+              className="w-14 h-14 mx-auto rounded-2xl shadow-[0_0_24px_rgba(0,242,234,0.2)]"
+            />
+            <div>
+              <h1 className="text-lg font-display font-bold tracking-tight">
+                Sign in to Global Video
+              </h1>
+              <p className="mt-1 text-xs text-white/60 max-w-sm mx-auto leading-relaxed">
+                Create an account or log in to upload real vertical videos, manage your profile, and save likes and comments permanently.
+              </p>
+            </div>
+            <div className="flex items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => onRequireAuth()}
+                className="h-11 px-6 rounded-xl bg-[#FF2E54] hover:bg-[#e82449] text-white text-sm font-semibold flex items-center gap-2 transition-colors"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>Log in / Sign up</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center text-center">
+            <CreatorAvatar
+              name={currentProfile.displayName}
+              handle={currentProfile.handle}
+              avatarUrl={currentProfile.avatarUrl}
+              color={currentProfile.avatarColor}
+              size="xl"
+              verified={currentProfile.verified}
+            />
+            <h1 className="mt-3 text-xl font-display font-bold tracking-tight">
+              {currentProfile.displayName}
+            </h1>
+            <p className="text-xs font-medium text-white/55 mt-0.5">
+              {currentProfile.handle}
+              {authEmail ? ` · ${authEmail}` : ''}
+            </p>
+            {currentProfile.bio && (
+              <p className="mt-2.5 text-sm text-white/75 max-w-md leading-relaxed">
+                {currentProfile.bio}
+              </p>
+            )}
+
+            {/* Metrics */}
+            <div className="mt-5 flex items-center gap-7">
+              <div>
+                <div className="text-base font-display font-bold tabular-nums">
+                  {formatCompactCount(followedCreatorIds.length)}
+                </div>
+                <div className="text-xs text-white/55">Following</div>
+              </div>
+              <div className="h-7 w-px bg-white/10" />
+              <div>
+                <div className="text-base font-display font-bold tabular-nums">
+                  {formatCompactCount(myVideos.length)}
+                </div>
+                <div className="text-xs text-white/55">Videos</div>
+              </div>
+              <div className="h-7 w-px bg-white/10" />
+              <div>
+                <div className="text-base font-display font-bold tabular-nums">
+                  {formatCompactCount(totalUserLikes)}
+                </div>
+                <div className="text-xs text-white/55">Likes</div>
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={onOpenUpload}
+                className="h-10 px-5 rounded-xl bg-[#FF2E54] hover:bg-[#e82449] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+                <span>New Upload</span>
+              </button>
+              <button
+                type="button"
+                onClick={startEditing}
+                className="h-10 px-4 rounded-xl bg-[#181B22] hover:bg-[#222630] border border-white/10 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>Edit profile</span>
+              </button>
+            </div>
+
+            {editing && (
+              <form
+                onSubmit={handleSaveProfile}
+                className="mt-5 w-full max-w-md text-left p-4 rounded-2xl bg-[#111318] border border-white/15 space-y-3"
+              >
+                <div>
+                  <label className="block text-xs text-white/60 mb-1">
+                    Display name
+                  </label>
+                  <input
+                    type="text"
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-black border border-white/10 text-sm text-white focus:outline-none focus:border-[#FF2E54]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-white/60 mb-1">
+                    Handle
+                  </label>
+                  <input
+                    type="text"
+                    value={editHandle}
+                    onChange={(e) => setEditHandle(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-black border border-white/10 text-sm text-white focus:outline-none focus:border-[#FF2E54]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-white/60 mb-1">
+                    Bio
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editBio}
+                    onChange={(e) => setEditBio(e.target.value)}
+                    className="w-full p-3 rounded-xl bg-black border border-white/10 text-sm text-white focus:outline-none focus:border-[#FF2E54] resize-none"
+                  />
+                </div>
+                {editError && (
+                  <p className="text-xs text-[#FF2E54]">{editError}</p>
+                )}
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditing(false)}
+                    className="h-9 px-3.5 rounded-lg text-xs text-white/70 hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingProfile}
+                    className="h-9 px-4 rounded-lg bg-[#FF2E54] text-white text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{savingProfile ? 'Saving...' : 'Save'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+
+        {/* Profile Tabs */}
+        <div className="mt-7 border-b border-white/10 grid grid-cols-3">
+          <ProfileTabButton
+            active={activeTab === 'videos'}
+            onClick={() => setActiveTab('videos')}
+            icon={<Film className="w-4 h-4" />}
+            label={`Videos (${myVideos.length})`}
+          />
+          <ProfileTabButton
+            active={activeTab === 'liked'}
+            onClick={() => setActiveTab('liked')}
+            icon={<Heart className="w-4 h-4" />}
+            label={`Liked (${likedVideos.length})`}
+          />
+          <ProfileTabButton
+            active={activeTab === 'saved'}
+            onClick={() => setActiveTab('saved')}
+            icon={<Bookmark className="w-4 h-4" />}
+            label={`Saved (${savedVideos.length})`}
+          />
+        </div>
+
+        {/* Grid */}
+        {displayedVideos.length === 0 ? (
+          <div className="py-14 text-center space-y-2">
+            <p className="text-sm font-medium text-white/75">
+              {activeTab === 'videos'
+                ? 'No uploaded videos yet'
+                : activeTab === 'liked'
+                ? 'No liked videos yet'
+                : 'No bookmarked videos yet'}
+            </p>
+            <p className="text-xs text-white/45">
+              {activeTab === 'videos'
+                ? 'Publish your first vertical clip from Upload (+).'
+                : 'Tap the heart or bookmark icon on any video in the feed.'}
+            </p>
+          </div>
+        ) : (
+          <div className="mt-3 grid grid-cols-3 gap-2">
+            {displayedVideos.map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                onClick={() => onSelectVideo(v.id)}
+                className="relative aspect-[9/16] rounded-xl overflow-hidden bg-[#111318] border border-white/8 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF2E54]"
+              >
+                {v.posterUrl ? (
+                  <img
+                    src={v.posterUrl}
+                    alt={v.caption}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                  />
+                ) : (
+                  <video
+                    src={v.videoUrl}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    className="w-full h-full object-cover"
+                  />
+                )}
+                <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/85 to-transparent flex items-center justify-between text-[11px] font-semibold tabular-nums text-white">
+                  <span className="flex items-center gap-1">
+                    <Play className="w-3 h-3 fill-white" />
+                    {formatCompactCount(v.likes)}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+interface ProfileTabButtonProps {
+  active: boolean;
+  onClick: () => void;
+  icon: React.ReactNode;
+  label: string;
+}
+
+function ProfileTabButton({
+  active,
+  onClick,
+  icon,
+  label,
+}: ProfileTabButtonProps) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`relative min-h-[44px] flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+        active ? 'text-white' : 'text-white/50 hover:text-white/80'
+      }`}
+    >
+      {icon}
+      <span>{label}</span>
+      {active && (
+        <span
+          aria-hidden="true"
+          className="absolute bottom-0 left-4 right-4 h-[2px] bg-[#FF2E54] rounded-full"
+        />
+      )}
+    </button>
+  );
+}
