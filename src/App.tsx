@@ -832,7 +832,13 @@ export default function App() {
           setAuthModalOpen(false);
           setAuthReason(null);
         }}
-        onAuthSuccess={(msg) => showToast(msg)}
+        onAuthSuccess={(msg, options) => {
+          if (options?.redirectToFeed) {
+            setActiveNav('home');
+            handleSelectCategory('For You');
+          }
+          showToast(msg);
+        }}
       />
 
       {/* Offline Status Indicator */}
