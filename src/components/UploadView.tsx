@@ -1,7 +1,10 @@
 import { useRef, useState } from 'react';
-import { Check, Film, Loader2, LogIn, Music2, Upload, X } from 'lucide-react';
+import { Check, Film, Loader2, Music2, Upload, X } from 'lucide-react';
 import { CATEGORY_TABS, CURRENT_USER } from '../data/seedVideos';
-import { uploadVideoToSupabase } from '../services/supabaseService';
+import {
+  uploadGuestVideoToServer,
+  uploadVideoToSupabase,
+} from '../services/supabaseService';
 import type { CategoryTab, Creator, VideoItem } from '../types';
 
 type UploadCategory = Exclude<CategoryTab, 'For You'>;
@@ -34,7 +37,6 @@ const STUDIO_CLIP_PRESETS = [
 interface UploadViewProps {
   authUserId: string | null;
   currentProfile: Creator | null;
-  onRequireAuth: (reason: string) => void;
   onPublishVideo: (video: VideoItem) => void;
   onCancel: () => void;
 }
@@ -42,7 +44,6 @@ interface UploadViewProps {
 export function UploadView({
   authUserId,
   currentProfile,
-  onRequireAuth,
   onPublishVideo,
   onCancel,
 }: UploadViewProps) {
@@ -99,11 +100,6 @@ export function UploadView({
     e.preventDefault();
     setErrorMsg(null);
 
-    if (!authUserId) {
-      onRequireAuth('Sign in or create an account to upload videos to your feed.');
-      return;
-    }
-
     const cleanedCaption =
       caption.trim() || 'New vertical clip captured straight to the feed.';
     const parsedTags = hashtagsRaw
@@ -115,12 +111,20 @@ export function UploadView({
     const trackTitle =
       audioTitle.trim() || `Original Sound — ${activeCreator.displayName}`;
 
-    // If user selected a real file, upload to Supabase Storage & videos table
-    if (selectedFile) {
-      setUploading(true);
-      try {
-        const { video, error } = await uploadVideoToSupabase({
-          file: selectedFile,
+    setUploading(true);
+    try {
+      let fileToUpload = selectedFile;
+      if (!fileToUpload) {
+        const resp = await fetch(selectedVideoUrl);
+        const blob = await resp.blob();
+        fileToUpload = new File([blob], 'studio-clip.mp4', {
+          type: 'video/mp4',
+        });
+      }
+
+      if (authUserId) {
+        const remoteRes = await uploadVideoToSupabase({
+          file: fileToUpload,
           userId: authUserId,
           creator: activeCreator,
           caption: cleanedCaption,
@@ -128,29 +132,14 @@ export function UploadView({
           category,
           audioTitle: trackTitle,
         });
-
-        if (error || !video) {
-          setErrorMsg(error ?? 'Failed to upload video.');
+        if (remoteRes.video) {
+          onPublishVideo(remoteRes.video);
           return;
         }
-        onPublishVideo(video);
-      } finally {
-        setUploading(false);
       }
-      return;
-    }
 
-    // If user chose a built-in studio sample reel, fetch it as a Blob/File and upload it to Supabase Storage
-    setUploading(true);
-    try {
-      const resp = await fetch(selectedVideoUrl);
-      const blob = await resp.blob();
-      const presetFile = new File([blob], 'studio-clip.mp4', {
-        type: 'video/mp4',
-      });
-      const { video, error } = await uploadVideoToSupabase({
-        file: presetFile,
-        userId: authUserId,
+      const guestRes = await uploadGuestVideoToServer({
+        file: fileToUpload,
         creator: activeCreator,
         caption: cleanedCaption,
         hashtags: tags,
@@ -158,13 +147,13 @@ export function UploadView({
         audioTitle: trackTitle,
       });
 
-      if (error || !video) {
-        setErrorMsg(error ?? 'Failed to upload video.');
+      if (guestRes.error || !guestRes.video) {
+        setErrorMsg(guestRes.error ?? 'Failed to upload video.');
         return;
       }
-      onPublishVideo(video);
+      onPublishVideo(guestRes.video);
     } catch {
-      setErrorMsg('Could not upload sample clip. Please select a video file.');
+      setErrorMsg('Could not upload video. Please try another clip.');
     } finally {
       setUploading(false);
     }
@@ -182,7 +171,7 @@ export function UploadView({
               Upload Video
             </h1>
             <p className="text-xs text-white/55">
-              Publish a 9:16 vertical clip directly to Global Video
+              Posting as {activeCreator.displayName} ({activeCreator.handle})
             </p>
           </div>
           <button
@@ -194,29 +183,6 @@ export function UploadView({
             <X className="w-5 h-5" />
           </button>
         </div>
-
-        {!authUserId && (
-          <div className="mt-4 p-4 rounded-2xl bg-[#111318] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold text-white">
-                Sign in required to publish
-              </p>
-              <p className="text-xs text-white/60 mt-0.5">
-                Log in or create an account so your uploaded videos are saved permanently.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() =>
-                onRequireAuth('Sign in or create an account to upload videos.')
-              }
-              className="h-10 px-4 rounded-xl bg-[#FF2E54] hover:bg-[#e82449] text-white text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 transition-colors"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>Log in / Sign up</span>
-            </button>
-          </div>
-        )}
 
         <form
           onSubmit={handleSubmit}
@@ -397,11 +363,7 @@ export function UploadView({
               >
                 {uploading && <Loader2 className="w-4 h-4 animate-spin" />}
                 <span>
-                  {uploading
-                    ? 'Uploading video...'
-                    : authUserId
-                    ? 'Post to Feed'
-                    : 'Sign in & Post'}
+                  {uploading ? 'Uploading video...' : 'Post to Feed'}
                 </span>
               </button>
             </div>

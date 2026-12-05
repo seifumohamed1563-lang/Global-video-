@@ -12,6 +12,7 @@ import {
   Share2,
 } from 'lucide-react';
 import { formatCompactCount } from '../data/seedVideos';
+import { updateGuestProfile } from '../services/guestSession';
 import { updateUserProfile } from '../services/supabaseService';
 import type { Creator, VideoItem } from '../types';
 import { CreatorAvatar } from './CreatorAvatar';
@@ -54,8 +55,9 @@ export function ProfileView({
   const [editError, setEditError] = useState<string | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
 
-  const myVideos = authUserId
-    ? videos.filter((v) => v.creator.id === authUserId)
+  const activeProfileId = authUserId ?? currentProfile?.id ?? null;
+  const myVideos = activeProfileId
+    ? videos.filter((v) => v.creator.id === activeProfileId || v.isUserUpload)
     : [];
   const likedVideos = videos.filter((v) => v.likedByMe);
   const savedVideos = videos.filter((v) => v.bookmarkedByMe);
@@ -79,17 +81,31 @@ export function ProfileView({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!authUserId) return;
     setSavingProfile(true);
     setEditError(null);
     try {
-      const { creator, error } = await updateUserProfile(authUserId, {
+      if (authUserId) {
+        const { creator, error } = await updateUserProfile(authUserId, {
+          displayName: editName,
+          handle: editHandle,
+          bio: editBio,
+        });
+        if (error || !creator) {
+          setEditError(error ?? 'Could not update profile.');
+          return;
+        }
+        onProfileUpdated(creator);
+        setEditing(false);
+        return;
+      }
+
+      const { creator, error } = updateGuestProfile({
         displayName: editName,
         handle: editHandle,
         bio: editBio,
       });
       if (error || !creator) {
-        setEditError(error ?? 'Could not update profile.');
+        setEditError(error ?? 'Could not update guest profile.');
         return;
       }
       onProfileUpdated(creator);
@@ -121,40 +137,20 @@ export function ProfileView({
                 <span>Log out</span>
               </button>
             ) : (
-              <span className="text-xs text-white/50">Profile</span>
+              <button
+                type="button"
+                onClick={() => onRequireAuth()}
+                className="min-h-[36px] px-3 rounded-lg text-xs font-medium text-white/70 hover:text-white hover:bg-white/5 flex items-center gap-1.5"
+              >
+                <LogIn className="w-3.5 h-3.5 text-[#00F2EA]" />
+                <span>Account</span>
+              </button>
             )}
           </div>
         </div>
 
-        {/* Signed-out state vs Signed-in profile */}
-        {!authUserId || !currentProfile ? (
-          <div className="py-8 px-4 rounded-2xl bg-[#0A0B0F] border border-white/10 text-center space-y-4">
-            <img
-              src="/icon.svg"
-              alt=""
-              aria-hidden="true"
-              className="w-14 h-14 mx-auto rounded-2xl shadow-[0_0_24px_rgba(0,242,234,0.2)]"
-            />
-            <div>
-              <h1 className="text-lg font-display font-bold tracking-tight">
-                Sign in to Global Video
-              </h1>
-              <p className="mt-1 text-xs text-white/60 max-w-sm mx-auto leading-relaxed">
-                Create an account or log in to upload real vertical videos, manage your profile, and save likes and comments permanently.
-              </p>
-            </div>
-            <div className="flex items-center justify-center gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() => onRequireAuth()}
-                className="h-11 px-6 rounded-xl bg-[#FF2E54] hover:bg-[#e82449] text-white text-sm font-semibold flex items-center gap-2 transition-colors"
-              >
-                <LogIn className="w-4 h-4" />
-                <span>Log in / Sign up</span>
-              </button>
-            </div>
-          </div>
-        ) : (
+        {/* Always-active profile (Guest User_XXXX or Signed-in User) */}
+        {currentProfile && (
           <div className="flex flex-col items-center text-center">
             <CreatorAvatar
               name={currentProfile.displayName}

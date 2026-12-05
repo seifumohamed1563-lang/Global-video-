@@ -154,17 +154,18 @@ export async function ensureUserProfile(user: User): Promise<Creator | null> {
       return null;
     }
 
+    const anonSuffix = user.id.replace(/-/g, '').slice(0, 4).toUpperCase() || '0000';
     const fullName =
       (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
       (typeof meta.display_name === 'string' && meta.display_name.trim()) ||
       user.email?.split('@')[0] ||
-      'Creator';
+      `User_${anonSuffix}`;
 
     const rawBase =
       (typeof meta.handle === 'string' && meta.handle.trim()) ||
       fullName ||
       user.email?.split('@')[0] ||
-      'creator';
+      `user_${anonSuffix.toLowerCase()}`;
     const cleanedSlug = rawBase
       .replace(/^@/, '')
       .toLowerCase()
@@ -640,6 +641,79 @@ export async function uploadVideoToSupabase(params: {
         audioTitle: row.audio_title,
         postedAt: 'Just now',
         createdAtIso: row.created_at,
+        likes: 0,
+        commentsCount: 0,
+        bookmarks: 0,
+        shares: 0,
+        reposts: 0,
+        likedByMe: false,
+        bookmarkedByMe: false,
+        repostedByMe: false,
+        comments: [],
+        isUserUpload: true,
+        isRemote: true,
+      },
+      error: null,
+    };
+  } catch {
+    return {
+      video: null,
+      error: 'Network error while uploading video. Please try again.',
+    };
+  }
+}
+
+export async function uploadGuestVideoToServer(params: {
+  file: File;
+  creator: Creator;
+  caption: string;
+  hashtags: string[];
+  category: Exclude<CategoryTab, 'For You'>;
+  audioTitle: string;
+}): Promise<{ video: VideoItem | null; error: string | null }> {
+  const { file, creator, caption, hashtags, category, audioTitle } = params;
+  const ext =
+    file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
+
+  if (file.size > 100 * 1024 * 1024) {
+    return { video: null, error: 'Video file must be under 100 MB.' };
+  }
+
+  try {
+    const resp = await fetch('/api/videos/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'video/mp4',
+        'X-File-Ext': ext,
+      },
+      body: file,
+    });
+
+    const data = (await resp.json().catch(() => ({}))) as {
+      videoUrl?: string;
+      error?: string;
+    };
+
+    if (!resp.ok || !data.videoUrl) {
+      return {
+        video: null,
+        error: data.error ?? 'Could not upload video.',
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    return {
+      video: {
+        id: `vid-live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        videoUrl: data.videoUrl,
+        posterUrl: '',
+        creator,
+        caption,
+        hashtags,
+        categories: [category],
+        audioTitle,
+        postedAt: 'Just now',
+        createdAtIso: nowIso,
         likes: 0,
         commentsCount: 0,
         bookmarks: 0,

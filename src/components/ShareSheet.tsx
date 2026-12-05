@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Check,
+  Download,
   Link2,
   MessageCircle,
   MessageSquare,
@@ -23,6 +24,7 @@ interface ShareSheetProps {
   onSendVideoDM: (recipient: Creator, video: VideoItem, note?: string) => void;
   onOpenChatWithCreator: (creator: Creator) => void;
   onRepostVideo: (videoId: string) => void;
+  onDownloadVideo?: (video: VideoItem) => void;
 }
 
 export function ShareSheet({
@@ -34,6 +36,7 @@ export function ShareSheet({
   onSendVideoDM,
   onOpenChatWithCreator,
   onRepostVideo,
+  onDownloadVideo,
 }: ShareSheetProps) {
   const [copied, setCopied] = useState(false);
   const [sentToIds, setSentToIds] = useState<string[]>([]);
@@ -242,8 +245,8 @@ export function ShareSheet({
           </button>
         </div>
 
-        {/* External Platforms + Repost */}
-        <div className="grid grid-cols-5 gap-2">
+        {/* External Platforms + Repost + Download */}
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
           <a
             href={whatsappHref}
             target="_blank"
@@ -292,6 +295,20 @@ export function ShareSheet({
               {video.repostedByMe ? 'Reposted' : 'Repost'}
             </span>
           </button>
+
+          {onDownloadVideo && (
+            <button
+              type="button"
+              onClick={() => {
+                onDownloadVideo(video);
+                onClose();
+              }}
+              className="min-h-[68px] rounded-2xl bg-[#161922] hover:bg-[#1E222E] border border-white/10 flex flex-col items-center justify-center gap-1.5 transition-colors"
+            >
+              <Download className="w-5 h-5 text-[#00F2EA]" />
+              <span className="text-[11px] font-medium text-white/90">Save</span>
+            </button>
+          )}
 
           <button
             type="button"

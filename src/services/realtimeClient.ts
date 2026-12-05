@@ -1,4 +1,4 @@
-import type { CommentItem, SharedVideoPreview } from '../types';
+import type { CommentItem, SharedVideoPreview, VideoItem } from '../types';
 
 export interface StoredVideoEngagementSnapshot {
   likesDelta: number;
@@ -27,11 +27,13 @@ export interface RealtimeHandlers {
   onInit?: (snapshot: {
     videoStats: Record<string, StoredVideoEngagementSnapshot>;
     chatHistory: Record<string, ChatBroadcastPayload[]>;
+    publishedVideos?: VideoItem[];
   }) => void;
   onVideoLike?: (videoId: string, delta: number) => void;
   onVideoComment?: (videoId: string, comment: CommentItem) => void;
   onVideoShare?: (videoId: string) => void;
   onVideoRepost?: (videoId: string, delta: number, actorHandle?: string) => void;
+  onVideoPublished?: (video: VideoItem) => void;
   onChatMessage?: (payload: ChatBroadcastPayload) => void;
   onStatusChange?: (connected: boolean) => void;
 }
@@ -107,6 +109,7 @@ class RealtimeClient {
             this.handlers.onInit?.({
               videoStats: msg.videoStats ?? {},
               chatHistory: msg.chatHistory ?? {},
+              publishedVideos: msg.publishedVideos ?? [],
             });
           } else if (msg.type === 'video:like') {
             this.handlers.onVideoLike?.(msg.videoId, msg.delta);
@@ -116,6 +119,8 @@ class RealtimeClient {
             this.handlers.onVideoShare?.(msg.videoId);
           } else if (msg.type === 'video:repost') {
             this.handlers.onVideoRepost?.(msg.videoId, msg.delta, msg.actorHandle);
+          } else if (msg.type === 'video:publish' && msg.video) {
+            this.handlers.onVideoPublished?.(msg.video as VideoItem);
           } else if (msg.type === 'chat:message') {
             this.handlers.onChatMessage?.(msg.payload);
           }
@@ -167,6 +172,10 @@ class RealtimeClient {
 
   emitRepost(videoId: string, delta: 1 | -1, actorHandle?: string) {
     this.emit({ type: 'video:repost', videoId, delta, actorHandle });
+  }
+
+  emitVideoPublished(video: VideoItem) {
+    this.emit({ type: 'video:publish', video });
   }
 
   emitChatMessage(payload: ChatBroadcastPayload) {

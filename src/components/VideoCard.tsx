@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Bookmark,
   Check,
+  Download,
   Heart,
   MessageCircle,
   Music2,
@@ -31,6 +32,7 @@ interface VideoCardProps {
   onToggleFollow: (creatorId: string) => void;
   onOpenComments: (videoId: string) => void;
   onOpenShare: (video: VideoItem) => void;
+  onDownloadVideo?: (video: VideoItem) => void;
   onSelectCreator: (creator: Creator) => void;
   onSelectHashtag: (tag: string) => void;
 }
@@ -63,6 +65,7 @@ export function VideoCard({
   onToggleFollow,
   onOpenComments,
   onOpenShare,
+  onDownloadVideo,
   onSelectCreator,
   onSelectHashtag,
 }: VideoCardProps) {
@@ -314,8 +317,23 @@ export function VideoCard({
         </div>
       )}
 
-      {/* Subtle corner playback & audio status controls */}
+      {/* Subtle corner playback, download & audio status controls */}
       <div className="absolute top-14 right-3 z-20 flex items-center gap-2">
+        {onDownloadVideo && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDownloadVideo(video);
+            }}
+            aria-label="Download video"
+            title="Download video"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-black/45 backdrop-blur-md border border-white/10 text-white/90 hover:bg-black/65 hover:text-[#00F2EA] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00F2EA]"
+          >
+            <Download className="w-4 h-4" />
+          </button>
+        )}
+
         <button
           type="button"
           onClick={handleTogglePlayPause}

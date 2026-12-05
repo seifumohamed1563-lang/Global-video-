@@ -5,6 +5,7 @@ import {
   Film,
   MessageSquarePlus,
   Play,
+  Radio,
   Send,
   Volume2,
   VolumeX,
@@ -12,6 +13,8 @@ import {
 import { SEED_CREATORS } from '../data/seedVideos';
 import type { Creator, DirectThread, InboxNotification, SharedVideoPreview } from '../types';
 import { CreatorAvatar } from './CreatorAvatar';
+
+export const GLOBAL_LIVE_CHAT_THREAD_ID = 'global-live-chat';
 
 interface InboxViewProps {
   notifications: InboxNotification[];
@@ -36,32 +39,48 @@ export function InboxView({
   onSendMessage,
   onStartThreadWithCreator,
 }: InboxViewProps) {
-  const [section, setSection] = useState<'activity' | 'messages'>(
-    initialThreadId ? 'messages' : 'activity'
+  const [section, setSection] = useState<'live' | 'messages' | 'activity'>(
+    initialThreadId ? 'messages' : 'live'
   );
   const [activeThreadId, setActiveThreadId] = useState<string | null>(
     initialThreadId
   );
   const [messageDraft, setMessageDraft] = useState('');
+  const [liveDraft, setLiveDraft] = useState('');
   const [showNewChatPicker, setShowNewChatPicker] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const liveEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (initialThreadId) {
-      setSection('messages');
-      setActiveThreadId(initialThreadId);
+      if (initialThreadId === GLOBAL_LIVE_CHAT_THREAD_ID) {
+        setSection('live');
+        setActiveThreadId(null);
+      } else {
+        setSection('messages');
+        setActiveThreadId(initialThreadId);
+      }
       onClearInitialThread?.();
     }
   }, [initialThreadId, onClearInitialThread]);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
+  const liveThread =
+    threads.find((t) => t.id === GLOBAL_LIVE_CHAT_THREAD_ID) ?? null;
+  const dmThreads = threads.filter((t) => t.id !== GLOBAL_LIVE_CHAT_THREAD_ID);
 
   useEffect(() => {
     if (activeThread) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [activeThread?.messages.length, activeThreadId]);
+
+  useEffect(() => {
+    if (section === 'live' && liveThread) {
+      liveEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [section, liveThread?.messages.length]);
 
   const allContacts = useMemo(() => {
     const map = new Map<string, Creator>();
@@ -76,6 +95,13 @@ export function InboxView({
     if (!activeThread || !messageDraft.trim()) return;
     onSendMessage(activeThread.id, messageDraft.trim());
     setMessageDraft('');
+  };
+
+  const handleSendLive = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!liveDraft.trim()) return;
+    onSendMessage(GLOBAL_LIVE_CHAT_THREAD_ID, liveDraft.trim());
+    setLiveDraft('');
   };
 
   if (activeThread) {
@@ -123,6 +149,11 @@ export function InboxView({
                 msg.sender === 'me' ? 'items-end' : 'items-start'
               }`}
             >
+              {msg.sender === 'them' && (msg.senderName || msg.senderHandle) && (
+                <span className="mb-1 text-[11px] font-medium text-[#00F2EA]">
+                  {msg.senderName || msg.senderHandle}
+                </span>
+              )}
               {msg.sharedVideo && (
                 <SharedVideoChatCard
                   preview={msg.sharedVideo}
@@ -209,7 +240,33 @@ export function InboxView({
         </div>
 
         {/* Segmented control */}
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0E1015] border border-white/10 mb-4">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#0E1015] border border-white/10 mb-4">
+          <button
+            type="button"
+            onClick={() => {
+              setSection('live');
+              setShowNewChatPicker(false);
+            }}
+            className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+              section === 'live'
+                ? 'bg-[#181B22] text-white'
+                : 'text-white/55 hover:text-white'
+            }`}
+          >
+            <Radio className="w-3.5 h-3.5 text-[#00F2EA]" />
+            <span>Live Chat</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection('messages')}
+            className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
+              section === 'messages'
+                ? 'bg-[#181B22] text-white'
+                : 'text-white/55 hover:text-white'
+            }`}
+          >
+            Messages
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -223,17 +280,6 @@ export function InboxView({
             }`}
           >
             Activity
-          </button>
-          <button
-            type="button"
-            onClick={() => setSection('messages')}
-            className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
-              section === 'messages'
-                ? 'bg-[#181B22] text-white'
-                : 'text-white/55 hover:text-white'
-            }`}
-          >
-            Messages
           </button>
         </div>
 
@@ -270,7 +316,83 @@ export function InboxView({
           </div>
         )}
 
-        {section === 'activity' ? (
+        {section === 'live' ? (
+          <div className="rounded-2xl border border-white/10 bg-[#08090D] flex flex-col h-[calc(100dvh-13.5rem)] lg:h-[calc(100dvh-10rem)] overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-white/10 flex items-center justify-between">
+              <span className="text-xs font-semibold text-white">
+                Global Community Live Chat
+              </span>
+              <span className="text-[11px] font-medium text-[#00F2EA] flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-[#00F2EA] animate-pulse" />
+                Live
+              </span>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {(liveThread?.messages ?? []).map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`flex flex-col ${
+                    msg.sender === 'me' ? 'items-end' : 'items-start'
+                  }`}
+                >
+                  {msg.sender === 'them' && (
+                    <span className="mb-1 text-[11px] font-semibold text-[#00F2EA]">
+                      {msg.senderName || msg.senderHandle || 'Viewer'}
+                    </span>
+                  )}
+                  {msg.sharedVideo && (
+                    <SharedVideoChatCard
+                      preview={msg.sharedVideo}
+                      isMine={msg.sender === 'me'}
+                      onOpenFullVideo={() =>
+                        onSelectVideo(msg.sharedVideo!.videoId)
+                      }
+                    />
+                  )}
+                  {msg.text && (
+                    <div
+                      className={`max-w-[82%] px-3.5 py-2 rounded-2xl text-sm leading-relaxed ${
+                        msg.sharedVideo ? 'mt-1.5' : ''
+                      } ${
+                        msg.sender === 'me'
+                          ? 'bg-gradient-to-tr from-[#FF0050] to-[#FF2E54] text-white rounded-br-sm'
+                          : 'bg-[#161922] text-white/95 border border-white/10 rounded-bl-sm'
+                      }`}
+                    >
+                      {msg.text}
+                    </div>
+                  )}
+                  <span className="mt-1 text-[10px] text-white/40 tabular-nums">
+                    {msg.time}
+                  </span>
+                </div>
+              ))}
+              <div ref={liveEndRef} />
+            </div>
+
+            <form
+              onSubmit={handleSendLive}
+              className="p-3 border-t border-white/10 bg-[#0A0C12] flex items-center gap-2"
+            >
+              <input
+                type="text"
+                value={liveDraft}
+                onChange={(e) => setLiveDraft(e.target.value)}
+                placeholder="Say hello in Global Live Chat..."
+                className="flex-1 h-11 px-4 rounded-full bg-[#141720] border border-white/10 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#00F2EA]"
+              />
+              <button
+                type="submit"
+                disabled={!liveDraft.trim()}
+                aria-label="Send live chat message"
+                className="min-h-[44px] min-w-[44px] rounded-full bg-gradient-to-tr from-[#FF0050] to-[#FF2E54] text-white flex items-center justify-center disabled:opacity-35 transition-opacity"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </form>
+          </div>
+        ) : section === 'activity' ? (
           <div className="divide-y divide-white/8">
             {notifications.map((item) => (
               <button
@@ -312,7 +434,7 @@ export function InboxView({
           </div>
         ) : (
           <div className="divide-y divide-white/8">
-            {threads.map((thread) => {
+            {dmThreads.map((thread) => {
               const lastMsg = thread.messages[thread.messages.length - 1];
               const previewText = lastMsg?.sharedVideo
                 ? lastMsg.text

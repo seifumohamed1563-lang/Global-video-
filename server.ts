@@ -1,5 +1,7 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -53,14 +55,18 @@ type InboundEvent =
   | { type: 'video:comment'; eventId: string; videoId: string; comment: CommentPayload }
   | { type: 'video:share'; eventId: string; videoId: string }
   | { type: 'video:repost'; eventId: string; videoId: string; delta: number; actorHandle?: string }
+  | { type: 'video:publish'; eventId: string; video: Record<string, unknown> }
   | { type: 'chat:send'; eventId: string; payload: ChatMessagePayload };
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
+const UPLOADS_DIR = path.join(os.tmpdir(), 'global-video-uploads');
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
-// Server-authoritative state for live engagement & real-time messaging
+// Server-authoritative state for live engagement, uploaded clips & real-time messaging
 const videoEngagement = new Map<string, StoredVideoEngagement>();
 const chatHistory = new Map<string, ChatMessagePayload[]>();
+const publishedVideos: Array<Record<string, unknown>> = [];
 const processedEventIds = new Set<string>();
 
 function getOrCreateVideoStats(videoId: string): StoredVideoEngagement {
@@ -99,7 +105,36 @@ function broadcast(wss: WebSocketServer, message: unknown, exclude?: WebSocket) 
 
 async function startServer() {
   const app = express();
+  app.use('/uploads', express.static(UPLOADS_DIR));
   app.use(express.json({ limit: '1mb' }));
+
+  app.post(
+    '/api/videos/upload',
+    express.raw({
+      type: ['video/*', 'application/octet-stream'],
+      limit: '100mb',
+    }),
+    (req, res) => {
+      try {
+        const body = req.body as Buffer;
+        if (!Buffer.isBuffer(body) || body.length === 0) {
+          res.status(400).json({ error: 'Empty video file.' });
+          return;
+        }
+        const rawExt = String(req.headers['x-file-ext'] ?? 'mp4')
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, '');
+        const allowedExts = new Set(['mp4', 'webm', 'mov', 'm4v']);
+        const ext = allowedExts.has(rawExt) ? rawExt : 'mp4';
+        const safeName = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}.${ext}`;
+        const destPath = path.join(UPLOADS_DIR, safeName);
+        fs.writeFileSync(destPath, body);
+        res.json({ videoUrl: `/uploads/${safeName}` });
+      } catch {
+        res.status(500).json({ error: 'Failed to store uploaded video.' });
+      }
+    }
+  );
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, clients: wss.clients.size });
@@ -124,6 +159,7 @@ async function startServer() {
         type: 'state:init',
         videoStats: statsSnapshot,
         chatHistory: chatSnapshot,
+        publishedVideos,
       })
     );
 
@@ -195,6 +231,25 @@ async function startServer() {
             videoId: msg.videoId,
             delta,
             actorHandle: msg.actorHandle,
+          },
+          socket
+        );
+      } else if (
+        msg.type === 'video:publish' &&
+        msg.video &&
+        typeof msg.video.id === 'string' &&
+        typeof msg.video.videoUrl === 'string'
+      ) {
+        if (!publishedVideos.some((v) => v.id === msg.video.id)) {
+          publishedVideos.unshift(msg.video);
+          if (publishedVideos.length > 50) publishedVideos.pop();
+        }
+        broadcast(
+          wss,
+          {
+            type: 'video:publish',
+            eventId: msg.eventId,
+            video: msg.video,
           },
           socket
         );
