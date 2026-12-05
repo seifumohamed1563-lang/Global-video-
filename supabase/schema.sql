@@ -1,19 +1,30 @@
 -- =============================================================================
--- global video — Supabase Schema, Triggers, Storage Bucket & RLS Policies
+-- Global Video — Supabase Schema, Triggers, Realtime & Storage Policies
 -- Run this complete script in your Supabase Dashboard -> SQL Editor
 -- =============================================================================
 
--- 1. PROFILES TABLE
+-- 1. PROFILES TABLE (with full registration fields)
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   handle text unique not null,
   display_name text not null,
+  full_name text not null default '',
+  country text not null default '',
+  gender text not null default '',
+  date_of_birth date,
+  phone text not null default '',
   bio text not null default '',
   avatar_url text,
   avatar_color text not null default '#2B3344',
   verified boolean not null default false,
   created_at timestamptz not null default now()
 );
+
+alter table public.profiles add column if not exists full_name text not null default '';
+alter table public.profiles add column if not exists country text not null default '';
+alter table public.profiles add column if not exists gender text not null default '';
+alter table public.profiles add column if not exists date_of_birth date;
+alter table public.profiles add column if not exists phone text not null default '';
 
 alter table public.profiles enable row level security;
 
@@ -33,7 +44,7 @@ create policy "Users can update their own profile"
   using (auth.uid() = id)
   with check (auth.uid() = id);
 
--- Automatically create a profile row when a new user signs up
+-- Automatically create/sync a profile row when a new user signs up
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -44,28 +55,54 @@ declare
   base_handle text;
   final_handle text;
   display_val text;
+  full_name_val text;
+  country_val text;
+  gender_val text;
+  dob_val date;
+  phone_val text;
 begin
+  full_name_val := coalesce(
+    nullif(trim(new.raw_user_meta_data ->> 'full_name'), ''),
+    nullif(trim(new.raw_user_meta_data ->> 'display_name'), ''),
+    split_part(coalesce(new.email, 'Creator'), '@', 1)
+  );
+
   base_handle := coalesce(
     nullif(trim(new.raw_user_meta_data ->> 'handle'), ''),
-    '@' || regexp_replace(split_part(coalesce(new.email, 'creator'), '@', 1), '[^a-zA-Z0-9._]', '', 'g')
+    '@' || regexp_replace(full_name_val, '[^a-zA-Z0-9._]', '', 'g')
   );
+  if base_handle = '@' or base_handle = '' then
+    base_handle := '@creator';
+  end if;
   if left(base_handle, 1) <> '@' then
     base_handle := '@' || base_handle;
   end if;
   final_handle := lower(base_handle);
 
-  -- Ensure uniqueness if handle already exists
   if exists (select 1 from public.profiles where handle = final_handle) then
     final_handle := final_handle || '_' || substr(new.id::text, 1, 4);
   end if;
 
   display_val := coalesce(
     nullif(trim(new.raw_user_meta_data ->> 'display_name'), ''),
-    split_part(coalesce(new.email, 'Creator'), '@', 1)
+    full_name_val
   );
+  country_val := coalesce(trim(new.raw_user_meta_data ->> 'country'), '');
+  gender_val := coalesce(trim(new.raw_user_meta_data ->> 'gender'), '');
+  phone_val := coalesce(nullif(trim(new.phone), ''), trim(new.raw_user_meta_data ->> 'phone'), '');
 
-  insert into public.profiles (id, handle, display_name, bio, avatar_color)
-  values (new.id, final_handle, display_val, '', '#2B3344')
+  begin
+    dob_val := nullif(trim(new.raw_user_meta_data ->> 'date_of_birth'), '')::date;
+  exception when others then
+    dob_val := null;
+  end;
+
+  insert into public.profiles (
+    id, handle, display_name, full_name, country, gender, date_of_birth, phone, bio, avatar_color
+  )
+  values (
+    new.id, final_handle, display_val, full_name_val, country_val, gender_val, dob_val, phone_val, '', '#2B3344'
+  )
   on conflict (id) do nothing;
 
   return new;
@@ -91,8 +128,11 @@ create table if not exists public.videos (
   comments_count integer not null default 0,
   bookmarks_count integer not null default 0,
   shares_count integer not null default 0,
+  reposts_count integer not null default 0,
   created_at timestamptz not null default now()
 );
+
+alter table public.videos add column if not exists reposts_count integer not null default 0;
 
 create index if not exists videos_created_at_idx on public.videos (created_at desc);
 create index if not exists videos_user_id_idx on public.videos (user_id);
@@ -154,7 +194,6 @@ create policy "Users can unlike their own likes"
   to authenticated
   using (auth.uid() = user_id);
 
--- Keep videos.likes_count synced atomically
 create or replace function public.sync_video_likes_count()
 returns trigger
 language plpgsql
@@ -182,7 +221,64 @@ create trigger on_like_changed
   after insert or delete on public.likes
   for each row execute function public.sync_video_likes_count();
 
--- 4. COMMENTS TABLE
+-- 4. REPOSTS TABLE
+create table if not exists public.reposts (
+  id uuid primary key default gen_random_uuid(),
+  video_id uuid not null references public.videos(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  unique (video_id, user_id)
+);
+
+create index if not exists reposts_video_id_idx on public.reposts (video_id);
+
+alter table public.reposts enable row level security;
+
+drop policy if exists "Reposts are publicly readable" on public.reposts;
+create policy "Reposts are publicly readable"
+  on public.reposts for select
+  using (true);
+
+drop policy if exists "Authenticated users can repost videos" on public.reposts;
+create policy "Authenticated users can repost videos"
+  on public.reposts for insert
+  to authenticated
+  with check (auth.uid() = user_id);
+
+drop policy if exists "Users can remove their own reposts" on public.reposts;
+create policy "Users can remove their own reposts"
+  on public.reposts for delete
+  to authenticated
+  using (auth.uid() = user_id);
+
+create or replace function public.sync_video_reposts_count()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if (tg_op = 'INSERT') then
+    update public.videos
+      set reposts_count = reposts_count + 1
+      where id = new.video_id;
+    return new;
+  elsif (tg_op = 'DELETE') then
+    update public.videos
+      set reposts_count = greatest(0, reposts_count - 1)
+      where id = old.video_id;
+    return old;
+  end if;
+  return null;
+end;
+$$;
+
+drop trigger if exists on_repost_changed on public.reposts;
+create trigger on_repost_changed
+  after insert or delete on public.reposts
+  for each row execute function public.sync_video_reposts_count();
+
+-- 5. COMMENTS TABLE
 create table if not exists public.comments (
   id uuid primary key default gen_random_uuid(),
   video_id uuid not null references public.videos(id) on delete cascade,
@@ -213,7 +309,6 @@ create policy "Users can delete their own comments"
   to authenticated
   using (auth.uid() = user_id);
 
--- Keep videos.comments_count synced atomically
 create or replace function public.sync_video_comments_count()
 returns trigger
 language plpgsql
@@ -241,7 +336,117 @@ create trigger on_comment_changed
   after insert or delete on public.comments
   for each row execute function public.sync_video_comments_count();
 
--- 5. STORAGE BUCKET FOR VIDEOS
+-- 6. DIRECT MESSAGES TABLE (Real-Time Chat & Video Sharing)
+create table if not exists public.direct_messages (
+  id uuid primary key default gen_random_uuid(),
+  thread_key text not null,
+  sender_id uuid not null references public.profiles(id) on delete cascade,
+  recipient_id uuid not null references public.profiles(id) on delete cascade,
+  text text not null default '',
+  shared_video jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists direct_messages_thread_idx on public.direct_messages (thread_key, created_at asc);
+create index if not exists direct_messages_recipient_idx on public.direct_messages (recipient_id, created_at desc);
+
+alter table public.direct_messages enable row level security;
+
+drop policy if exists "Participants can read their messages" on public.direct_messages;
+create policy "Participants can read their messages"
+  on public.direct_messages for select
+  to authenticated
+  using (auth.uid() = sender_id or auth.uid() = recipient_id);
+
+drop policy if exists "Users can send direct messages" on public.direct_messages;
+create policy "Users can send direct messages"
+  on public.direct_messages for insert
+  to authenticated
+  with check (auth.uid() = sender_id);
+
+-- 7. FOLLOWS TABLE
+create table if not exists public.follows (
+  id uuid primary key default gen_random_uuid(),
+  follower_id uuid not null references public.profiles(id) on delete cascade,
+  following_id uuid not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  unique (follower_id, following_id),
+  check (follower_id <> following_id)
+);
+
+create index if not exists follows_follower_idx on public.follows (follower_id);
+create index if not exists follows_following_idx on public.follows (following_id);
+
+alter table public.follows enable row level security;
+
+drop policy if exists "Follows are publicly readable" on public.follows;
+create policy "Follows are publicly readable"
+  on public.follows for select
+  using (true);
+
+drop policy if exists "Users can follow creators" on public.follows;
+create policy "Users can follow creators"
+  on public.follows for insert
+  to authenticated
+  with check (auth.uid() = follower_id);
+
+drop policy if exists "Users can unfollow creators" on public.follows;
+create policy "Users can unfollow creators"
+  on public.follows for delete
+  to authenticated
+  using (auth.uid() = follower_id);
+
+-- Atomic share increment RPC (allows any viewer to increment share count cleanly)
+create or replace function public.increment_video_share(target_video_id uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  new_shares integer;
+begin
+  update public.videos
+    set shares_count = shares_count + 1
+    where id = target_video_id
+    returning shares_count into new_shares;
+  return coalesce(new_shares, 0);
+end;
+$$;
+
+-- Enable Supabase Realtime publications safely
+do $$
+begin
+  alter publication supabase_realtime add table public.videos;
+exception when duplicate_object then null;
+end $$;
+do $$
+begin
+  alter publication supabase_realtime add table public.comments;
+exception when duplicate_object then null;
+end $$;
+do $$
+begin
+  alter publication supabase_realtime add table public.likes;
+exception when duplicate_object then null;
+end $$;
+do $$
+begin
+  alter publication supabase_realtime add table public.reposts;
+exception when duplicate_object then null;
+end $$;
+do $$
+begin
+  alter publication supabase_realtime add table public.follows;
+exception when duplicate_object then null;
+end $$;
+do $$
+begin
+  alter publication supabase_realtime add table public.direct_messages;
+exception when duplicate_object then null;
+end $$;
+
+-- 8. STORAGE BUCKET FOR VIDEOS
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (
   'videos',

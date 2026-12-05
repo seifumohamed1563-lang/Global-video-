@@ -24,6 +24,9 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         workbox: {
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2,json}'],
           navigateFallbackDenylist: [/^\/videos\//],
           runtimeCaching: [

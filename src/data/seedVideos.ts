@@ -96,8 +96,10 @@ export const SEED_VIDEOS: VideoItem[] = [
     commentsCount: 3,
     bookmarks: 21400,
     shares: 8940,
+    reposts: 1240,
     likedByMe: false,
     bookmarkedByMe: false,
+    repostedByMe: false,
     comments: [
       {
         id: 'cm-1',
@@ -143,8 +145,10 @@ export const SEED_VIDEOS: VideoItem[] = [
     commentsCount: 3,
     bookmarks: 47900,
     shares: 19200,
+    reposts: 4380,
     likedByMe: true,
     bookmarkedByMe: true,
+    repostedByMe: false,
     comments: [
       {
         id: 'cm-4',
@@ -190,8 +194,10 @@ export const SEED_VIDEOS: VideoItem[] = [
     commentsCount: 2,
     bookmarks: 93200,
     shares: 41600,
+    reposts: 9120,
     likedByMe: false,
     bookmarkedByMe: false,
+    repostedByMe: false,
     comments: [
       {
         id: 'cm-7',
@@ -228,8 +234,10 @@ export const SEED_VIDEOS: VideoItem[] = [
     commentsCount: 2,
     bookmarks: 11200,
     shares: 14800,
+    reposts: 2190,
     likedByMe: false,
     bookmarkedByMe: false,
+    repostedByMe: false,
     comments: [
       {
         id: 'cm-9',
@@ -266,8 +274,10 @@ export const SEED_VIDEOS: VideoItem[] = [
     commentsCount: 2,
     bookmarks: 18600,
     shares: 7420,
+    reposts: 1680,
     likedByMe: false,
     bookmarkedByMe: false,
+    repostedByMe: false,
     comments: [
       {
         id: 'cm-11',
@@ -368,6 +378,21 @@ export const SEED_THREADS: DirectThread[] = [
     ],
   },
 ];
+
+export function getTrendingScore(video: VideoItem): number {
+  return (
+    video.likes +
+    video.commentsCount * 3 +
+    video.shares * 4 +
+    video.reposts * 5 +
+    video.bookmarks * 2 +
+    (video.isRemote ? 250_000 : 0)
+  );
+}
+
+export function sortVideosByTrending(list: VideoItem[]): VideoItem[] {
+  return [...list].sort((a, b) => getTrendingScore(b) - getTrendingScore(a));
+}
 
 export function formatCompactCount(value: number): string {
   if (value >= 1_000_000) {

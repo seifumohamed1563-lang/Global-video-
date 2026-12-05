@@ -12,6 +12,11 @@ export interface Creator {
   id: string;
   handle: string;
   displayName: string;
+  fullName?: string;
+  country?: string;
+  gender?: string;
+  dateOfBirth?: string;
+  phone?: string;
   bio: string;
   avatarUrl?: string;
   avatarColor: string;
@@ -41,20 +46,44 @@ export interface VideoItem {
   categories: Exclude<CategoryTab, 'For You'>[];
   audioTitle: string;
   postedAt: string;
+  createdAtIso?: string;
   likes: number;
   commentsCount: number;
   bookmarks: number;
   shares: number;
+  reposts: number;
   likedByMe: boolean;
   bookmarkedByMe: boolean;
+  repostedByMe?: boolean;
   comments: CommentItem[];
   isUserUpload?: boolean;
   isRemote?: boolean;
 }
 
+export interface SharedVideoPreview {
+  videoId: string;
+  videoUrl: string;
+  posterUrl: string;
+  caption: string;
+  creatorHandle: string;
+  creatorName: string;
+  audioTitle: string;
+}
+
+export interface DirectMessage {
+  id: string;
+  sender: 'them' | 'me';
+  senderId?: string;
+  senderHandle?: string;
+  senderName?: string;
+  text: string;
+  time: string;
+  sharedVideo?: SharedVideoPreview;
+}
+
 export interface InboxNotification {
   id: string;
-  type: 'like' | 'comment' | 'follow' | 'mention';
+  type: 'like' | 'comment' | 'follow' | 'mention' | 'repost';
   actorHandle: string;
   actorName: string;
   actorColor: string;
@@ -67,15 +96,11 @@ export interface InboxNotification {
 
 export interface DirectThread {
   id: string;
+  recipientId?: string;
   creatorHandle: string;
   creatorName: string;
   creatorColor: string;
   lastActive: string;
   unread: boolean;
-  messages: {
-    id: string;
-    sender: 'them' | 'me';
-    text: string;
-    time: string;
-  }[];
+  messages: DirectMessage[];
 }

@@ -31,27 +31,55 @@ import {
   SEED_INBOX,
   SEED_THREADS,
   SEED_VIDEOS,
+  sortVideosByTrending,
 } from './data/seedVideos';
 import { supabase } from './lib/supabase';
 import {
+  realtimeClient,
+  type ChatBroadcastPayload,
+} from './services/realtimeClient';
+import {
   ensureUserProfile,
+  fetchCreatorByHandleOrId,
+  fetchCreatorDirectory,
   fetchRemoteVideos,
+  fetchUserDirectMessages,
+  fetchUserFollows,
+  fetchVideoById,
+  makePairThreadKey,
   persistComment,
+  persistDirectMessage,
+  persistFollowToggle,
   persistLikeToggle,
+  persistRepostToggle,
+  persistShareIncrement,
+  subscribeToSupabaseRealtime,
 } from './services/supabaseService';
 import type {
   BottomNavTab,
   CategoryTab,
   Creator,
+  DirectMessage,
   DirectThread,
   InboxNotification,
+  SharedVideoPreview,
   VideoItem,
 } from './types';
 
+function formatClockNow(): string {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(
+    now.getMinutes()
+  ).padStart(2, '0')}`;
+}
+
 export default function App() {
-  const [videos, setVideos] = useState<VideoItem[]>(SEED_VIDEOS);
+  const [videos, setVideos] = useState<VideoItem[]>(() =>
+    sortVideosByTrending(SEED_VIDEOS)
+  );
   const [authUser, setAuthUser] = useState<SupabaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<Creator | null>(null);
+  const [directoryCreators, setDirectoryCreators] = useState<Creator[]>([]);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authReason, setAuthReason] = useState<string | null>(null);
 
@@ -67,6 +95,9 @@ export default function App() {
   const [shareVideo, setShareVideo] = useState<VideoItem | null>(null);
   const [inspectedCreator, setInspectedCreator] = useState<Creator | null>(null);
   const [discoverInitialQuery, setDiscoverInitialQuery] = useState('');
+  const [inboxOpenThreadId, setInboxOpenThreadId] = useState<string | null>(
+    null
+  );
 
   const [notifications, setNotifications] =
     useState<InboxNotification[]>(SEED_INBOX);
@@ -75,6 +106,28 @@ export default function App() {
 
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
   const toastTimeoutRef = useRef<number | null>(null);
+  const handledDeepLinkRef = useRef<string | null>(null);
+  const activeIdentityRef = useRef<{
+    id: string;
+    handle: string;
+    name: string;
+    color: string;
+  }>({
+    id: CURRENT_USER.id,
+    handle: CURRENT_USER.handle,
+    name: CURRENT_USER.displayName,
+    color: CURRENT_USER.avatarColor,
+  });
+
+  useEffect(() => {
+    const active = userProfile ?? CURRENT_USER;
+    activeIdentityRef.current = {
+      id: authUser?.id ?? active.id,
+      handle: active.handle,
+      name: active.fullName || active.displayName,
+      color: active.avatarColor,
+    };
+  }, [authUser?.id, userProfile]);
 
   const filteredFeedVideos = useMemo(() => {
     if (activeCategory === 'For You') return videos;
@@ -108,7 +161,219 @@ export default function App() {
     };
   }, []);
 
-  // Load Supabase session + subscribe to auth changes
+  const mergeIncomingChatMessage = useCallback(
+    (payload: ChatBroadcastPayload) => {
+      const me = activeIdentityRef.current;
+      const isFromMe =
+        payload.senderId === me.id || payload.senderHandle === me.handle;
+
+      const partnerHandle = isFromMe
+        ? payload.recipientHandle
+        : payload.senderHandle;
+      const partnerName = isFromMe ? payload.recipientName : payload.senderName;
+      const partnerColor = isFromMe
+        ? payload.recipientColor
+        : payload.senderColor;
+      const partnerId = isFromMe ? payload.recipientId : payload.senderId;
+
+      const nextMsg: DirectMessage = {
+        id: payload.id,
+        sender: isFromMe ? 'me' : 'them',
+        senderId: payload.senderId,
+        senderHandle: payload.senderHandle,
+        senderName: payload.senderName,
+        text: payload.text,
+        time: payload.time,
+        sharedVideo: payload.sharedVideo,
+      };
+
+      setThreads((prev) => {
+        const idx = prev.findIndex(
+          (t) =>
+            t.id === payload.threadId ||
+            t.creatorHandle === partnerHandle ||
+            (partnerId && t.recipientId === partnerId)
+        );
+        if (idx >= 0) {
+          const existing = prev[idx];
+          if (existing.messages.some((m) => m.id === nextMsg.id)) {
+            return prev;
+          }
+          const updated: DirectThread = {
+            ...existing,
+            lastActive: 'now',
+            unread: !isFromMe,
+            messages: [...existing.messages, nextMsg],
+          };
+          return [updated, ...prev.filter((_, i) => i !== idx)];
+        }
+        const created: DirectThread = {
+          id: payload.threadId,
+          recipientId: partnerId,
+          creatorHandle: partnerHandle,
+          creatorName: partnerName,
+          creatorColor: partnerColor,
+          lastActive: 'now',
+          unread: !isFromMe,
+          messages: [nextMsg],
+        };
+        return [created, ...prev];
+      });
+    },
+    []
+  );
+
+  // Connect real-time WebSocket stream & Supabase Realtime stream
+  useEffect(() => {
+    realtimeClient.connect({
+      onInit: ({ videoStats, chatHistory }) => {
+        if (videoStats && Object.keys(videoStats).length > 0) {
+          setVideos((prev) =>
+            prev.map((v) => {
+              const s = videoStats[v.id];
+              if (!s) return v;
+              const existingIds = new Set(v.comments.map((c) => c.id));
+              const newComments = (s.extraComments ?? []).filter(
+                (c) => !existingIds.has(c.id)
+              );
+              return {
+                ...v,
+                likes: Math.max(0, v.likes + (s.likesDelta ?? 0)),
+                shares: Math.max(0, v.shares + (s.sharesDelta ?? 0)),
+                reposts: Math.max(0, v.reposts + (s.repostsDelta ?? 0)),
+                commentsCount: Math.max(
+                  v.commentsCount + newComments.length,
+                  v.comments.length + newComments.length
+                ),
+                comments: [...newComments, ...v.comments],
+              };
+            })
+          );
+        }
+        if (chatHistory) {
+          Object.values(chatHistory).forEach((list) => {
+            list.forEach((msg) => mergeIncomingChatMessage(msg));
+          });
+        }
+      },
+      onVideoLike: (videoId, delta) => {
+        setVideos((prev) =>
+          prev.map((v) =>
+            v.id === videoId
+              ? { ...v, likes: Math.max(0, v.likes + delta) }
+              : v
+          )
+        );
+      },
+      onVideoComment: (videoId, comment) => {
+        setVideos((prev) =>
+          prev.map((v) => {
+            if (v.id !== videoId) return v;
+            if (v.comments.some((c) => c.id === comment.id)) return v;
+            return {
+              ...v,
+              commentsCount: v.commentsCount + 1,
+              comments: [comment, ...v.comments],
+            };
+          })
+        );
+      },
+      onVideoShare: (videoId) => {
+        setVideos((prev) =>
+          prev.map((v) =>
+            v.id === videoId ? { ...v, shares: v.shares + 1 } : v
+          )
+        );
+      },
+      onVideoRepost: (videoId, delta) => {
+        setVideos((prev) =>
+          prev.map((v) =>
+            v.id === videoId
+              ? { ...v, reposts: Math.max(0, v.reposts + delta) }
+              : v
+          )
+        );
+      },
+      onChatMessage: (payload) => {
+        mergeIncomingChatMessage(payload);
+      },
+    });
+
+    const unsubscribeSupabase = subscribeToSupabaseRealtime({
+      onVideoCountsUpdated: (row) => {
+        setVideos((prev) =>
+          prev.map((v) =>
+            v.id === row.id
+              ? {
+                  ...v,
+                  likes: Math.max(0, row.likes_count ?? v.likes),
+                  commentsCount: Math.max(
+                    row.comments_count ?? v.commentsCount,
+                    v.comments.length
+                  ),
+                  shares: Math.max(0, row.shares_count ?? v.shares),
+                  reposts: Math.max(0, row.reposts_count ?? v.reposts),
+                }
+              : v
+          )
+        );
+      },
+      onCommentInserted: (videoId, comment) => {
+        setVideos((prev) =>
+          prev.map((v) => {
+            if (v.id !== videoId) return v;
+            if (v.comments.some((c) => c.id === comment.id)) return v;
+            return {
+              ...v,
+              commentsCount: Math.max(v.commentsCount + 1, v.comments.length + 1),
+              comments: [comment, ...v.comments],
+            };
+          })
+        );
+      },
+      onDirectMessageInserted: (row) => {
+        const me = activeIdentityRef.current;
+        if (row.senderId !== me.id && row.recipientId !== me.id) return;
+        const d = new Date(row.createdAt);
+        const time = `${String(d.getHours()).padStart(2, '0')}:${String(
+          d.getMinutes()
+        ).padStart(2, '0')}`;
+        const partnerId = row.senderId === me.id ? row.recipientId : row.senderId;
+        const dirMatch = directoryCreators.find((c) => c.id === partnerId);
+        mergeIncomingChatMessage({
+          id: row.id,
+          threadId: row.threadKey,
+          recipientId: partnerId,
+          recipientHandle: dirMatch?.handle ?? '@creator',
+          recipientName: dirMatch?.displayName ?? 'Creator',
+          recipientColor: dirMatch?.avatarColor ?? '#2B3344',
+          senderId: row.senderId,
+          senderHandle:
+            row.senderId === me.id
+              ? me.handle
+              : dirMatch?.handle ?? '@creator',
+          senderName:
+            row.senderId === me.id
+              ? me.name
+              : dirMatch?.displayName ?? 'Creator',
+          senderColor:
+            row.senderId === me.id
+              ? me.color
+              : dirMatch?.avatarColor ?? '#2B3344',
+          text: row.text,
+          time,
+          sharedVideo: row.sharedVideo,
+        });
+      },
+    });
+
+    return () => {
+      realtimeClient.disconnect();
+      unsubscribeSupabase();
+    };
+  }, [mergeIncomingChatMessage, directoryCreators]);
+
+  // Load Supabase session + remote trending videos + directory + DM history
   useEffect(() => {
     let active = true;
 
@@ -116,19 +381,69 @@ export default function App() {
       if (!active) return;
       setAuthUser(user);
       try {
+        let profile: Creator | null = null;
         if (user) {
-          const profile = await ensureUserProfile(user);
+          profile = await ensureUserProfile(user);
           if (active) setUserProfile(profile);
         } else {
           setUserProfile(null);
         }
 
-        const { videos: remoteVideos } = await fetchRemoteVideos(user?.id);
+        const [{ videos: remoteVideos }, creatorsList, remoteFollows] =
+          await Promise.all([
+            fetchRemoteVideos(user?.id),
+            fetchCreatorDirectory(user?.id),
+            user ? fetchUserFollows(user.id) : Promise.resolve<string[]>([]),
+          ]);
         if (!active) return;
+
+        setDirectoryCreators(creatorsList);
+        if (remoteFollows.length > 0) {
+          setFollowedCreatorIds((prev) =>
+            Array.from(new Set([...prev, ...remoteFollows]))
+          );
+        }
         setVideos((prev) => {
           const localSeeded = prev.filter((v) => !v.isRemote);
-          return [...remoteVideos, ...localSeeded];
+          return sortVideosByTrending([...remoteVideos, ...localSeeded]);
         });
+
+        if (user) {
+          const dmRows = await fetchUserDirectMessages(user.id);
+          if (!active) return;
+          dmRows.forEach((row) => {
+            const partnerId =
+              row.senderId === user.id ? row.recipientId : row.senderId;
+            const partner = creatorsList.find((c) => c.id === partnerId);
+            const d = new Date(row.createdAt);
+            mergeIncomingChatMessage({
+              id: row.id,
+              threadId: row.threadKey,
+              recipientId: partnerId,
+              recipientHandle: partner?.handle ?? '@creator',
+              recipientName: partner?.displayName ?? 'Creator',
+              recipientColor: partner?.avatarColor ?? '#2B3344',
+              senderId: row.senderId,
+              senderHandle:
+                row.senderId === user.id
+                  ? profile?.handle ?? '@me'
+                  : partner?.handle ?? '@creator',
+              senderName:
+                row.senderId === user.id
+                  ? profile?.displayName ?? 'Me'
+                  : partner?.displayName ?? 'Creator',
+              senderColor:
+                row.senderId === user.id
+                  ? profile?.avatarColor ?? '#2B3344'
+                  : partner?.avatarColor ?? '#2B3344',
+              text: row.text,
+              time: `${String(d.getHours()).padStart(2, '0')}:${String(
+                d.getMinutes()
+              ).padStart(2, '0')}`,
+              sharedVideo: row.sharedVideo,
+            });
+          });
+        }
       } catch {
         // Keep seeded feed playable if network is temporarily unavailable
       }
@@ -139,9 +454,7 @@ export default function App() {
       .then(({ data }) => {
         syncSession(data.session?.user ?? null);
       })
-      .catch(() => {
-        // Ignore transient network errors on initial session check
-      });
+      .catch(() => {});
 
     const {
       data: { subscription },
@@ -153,7 +466,101 @@ export default function App() {
       active = false;
       subscription.unsubscribe();
     };
-  }, []);
+  }, [mergeIncomingChatMessage]);
+
+  const handleJumpToVideo = useCallback(
+    (videoId: string) => {
+      setActiveCategory('For You');
+      setActiveNav('home');
+      setVideos((prev) => {
+        const idx = prev.findIndex((v) => v.id === videoId);
+        const targetIdx = idx >= 0 ? idx : 0;
+        setActiveIndex(targetIdx);
+        window.requestAnimationFrame(() => {
+          if (feedScrollRef.current) {
+            feedScrollRef.current.scrollTo({
+              top: targetIdx * feedScrollRef.current.clientHeight,
+              behavior: 'auto',
+            });
+          }
+        });
+        return prev;
+      });
+    },
+    []
+  );
+
+  // Handle Deep Links (?v=..., /video/..., ?profile=..., /u/...)
+  useEffect(() => {
+    const resolveDeepLink = async () => {
+      const url = new URL(window.location.href);
+      const videoParam =
+        url.searchParams.get('v') ||
+        (url.pathname.startsWith('/video/')
+          ? decodeURIComponent(url.pathname.replace('/video/', ''))
+          : null);
+      const profileParam =
+        url.searchParams.get('profile') ||
+        (url.pathname.startsWith('/u/')
+          ? decodeURIComponent(url.pathname.replace('/u/', ''))
+          : null);
+
+      const linkKey = `${videoParam ?? ''}|${profileParam ?? ''}`;
+      if (!videoParam && !profileParam) return;
+      if (handledDeepLinkRef.current === linkKey) return;
+
+      if (videoParam) {
+        const foundLocal = videos.find((v) => v.id === videoParam);
+        if (foundLocal) {
+          handledDeepLinkRef.current = linkKey;
+          handleJumpToVideo(foundLocal.id);
+          return;
+        }
+        const remote = await fetchVideoById(videoParam, authUser?.id);
+        if (remote) {
+          handledDeepLinkRef.current = linkKey;
+          setVideos((prev) =>
+            prev.some((v) => v.id === remote.id) ? prev : [remote, ...prev]
+          );
+          handleJumpToVideo(remote.id);
+        }
+      } else if (profileParam) {
+        const norm = profileParam.trim().toLowerCase();
+        const normHandle = norm.startsWith('@') ? norm : `@${norm}`;
+        const localCandidates: Creator[] = [
+          ...Object.values(SEED_CREATORS),
+          ...directoryCreators,
+          ...videos.map((v) => v.creator),
+          ...(userProfile ? [userProfile] : []),
+          CURRENT_USER,
+        ];
+        const localMatch = localCandidates.find(
+          (c) =>
+            c.id === profileParam ||
+            c.handle.toLowerCase() === normHandle ||
+            c.handle.toLowerCase() === norm
+        );
+        if (localMatch) {
+          handledDeepLinkRef.current = linkKey;
+          setInspectedCreator(localMatch);
+          return;
+        }
+        const remoteCreator = await fetchCreatorByHandleOrId(profileParam);
+        if (remoteCreator) {
+          handledDeepLinkRef.current = linkKey;
+          setInspectedCreator(remoteCreator);
+        }
+      }
+    };
+
+    resolveDeepLink();
+    const onPopState = () => {
+      handledDeepLinkRef.current = null;
+      resolveDeepLink();
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [videos, directoryCreators, userProfile, authUser?.id, handleJumpToVideo]);
 
   const openAuthModal = useCallback((reason?: string) => {
     setAuthReason(reason ?? null);
@@ -165,16 +572,45 @@ export default function App() {
     showToast('Logged out');
   };
 
-  // Reset scroll to first video when switching category
+  // FYP & Trending refresh
+  const handleRefreshTrending = useCallback(async () => {
+    setActiveCategory('For You');
+    setActiveIndex(0);
+    setVideos((prev) => sortVideosByTrending(prev));
+    if (feedScrollRef.current) {
+      feedScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    try {
+      const { videos: remoteVideos } = await fetchRemoteVideos(authUser?.id);
+      setVideos((prev) => {
+        const localSeeded = prev.filter((v) => !v.isRemote);
+        return sortVideosByTrending([...remoteVideos, ...localSeeded]);
+      });
+    } catch {
+      // Keep current ranked feed
+    }
+    showToast('For You updated with trending videos');
+  }, [authUser?.id, showToast]);
+
   const handleSelectCategory = (category: CategoryTab) => {
     setActiveCategory(category);
     setActiveIndex(0);
+    if (category === 'For You') {
+      setVideos((prev) => sortVideosByTrending(prev));
+      fetchRemoteVideos(authUser?.id)
+        .then(({ videos: remoteVideos }) => {
+          setVideos((prev) => {
+            const localSeeded = prev.filter((v) => !v.isRemote);
+            return sortVideosByTrending([...remoteVideos, ...localSeeded]);
+          });
+        })
+        .catch(() => {});
+    }
     if (feedScrollRef.current) {
       feedScrollRef.current.scrollTo({ top: 0, behavior: 'auto' });
     }
   };
 
-  // Track active slide via scroll position
   const handleFeedScroll = () => {
     const container = feedScrollRef.current;
     if (!container) return;
@@ -207,7 +643,6 @@ export default function App() {
     [filteredFeedVideos.length]
   );
 
-  // Keyboard navigation on Home feed
   useEffect(() => {
     if (activeNav !== 'home') return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -235,29 +670,30 @@ export default function App() {
     }
 
     const nextLiked = !target.likedByMe;
+    const delta = nextLiked ? 1 : -1;
     setVideos((prev) =>
       prev.map((v) =>
         v.id === videoId
           ? {
               ...v,
               likedByMe: nextLiked,
-              likes: nextLiked ? v.likes + 1 : Math.max(0, v.likes - 1),
+              likes: Math.max(0, v.likes + delta),
             }
           : v
       )
     );
+    realtimeClient.emitLike(videoId, delta);
 
     if (target.isRemote && authUser) {
       const { error } = await persistLikeToggle(videoId, authUser.id, nextLiked);
       if (error) {
-        // Revert on failure
         setVideos((prev) =>
           prev.map((v) =>
             v.id === videoId
               ? {
                   ...v,
                   likedByMe: !nextLiked,
-                  likes: !nextLiked ? v.likes + 1 : Math.max(0, v.likes - 1),
+                  likes: Math.max(0, v.likes - delta),
                 }
               : v
           )
@@ -287,6 +723,7 @@ export default function App() {
           : v
       )
     );
+    realtimeClient.emitLike(videoId, 1);
 
     if (target.isRemote && authUser) {
       await persistLikeToggle(videoId, authUser.id, true);
@@ -309,15 +746,86 @@ export default function App() {
     showToast(savedNow ? 'Saved to your bookmarks' : 'Removed from bookmarks');
   };
 
-  const handleToggleFollow = (creatorId: string) => {
-    setFollowedCreatorIds((prev) => {
-      const exists = prev.includes(creatorId);
-      const next = exists
-        ? prev.filter((id) => id !== creatorId)
-        : [...prev, creatorId];
-      showToast(exists ? 'Unfollowed creator' : 'Following creator');
-      return next;
-    });
+  const handleToggleRepost = async (videoId: string) => {
+    const target = videos.find((v) => v.id === videoId);
+    if (!target) return;
+
+    if (target.isRemote && !authUser) {
+      openAuthModal('Log in or sign up to repost videos.');
+      return;
+    }
+
+    const nextReposted = !target.repostedByMe;
+    const delta = nextReposted ? 1 : -1;
+    setVideos((prev) =>
+      prev.map((v) =>
+        v.id === videoId
+          ? {
+              ...v,
+              repostedByMe: nextReposted,
+              reposts: Math.max(0, v.reposts + delta),
+            }
+          : v
+      )
+    );
+    const activeCreator = userProfile ?? CURRENT_USER;
+    realtimeClient.emitRepost(videoId, delta, activeCreator.handle);
+    showToast(
+      nextReposted ? 'Reposted to your followers' : 'Removed repost'
+    );
+
+    if (target.isRemote && authUser) {
+      const { error } = await persistRepostToggle(
+        videoId,
+        authUser.id,
+        nextReposted
+      );
+      if (error) {
+        setVideos((prev) =>
+          prev.map((v) =>
+            v.id === videoId
+              ? {
+                  ...v,
+                  repostedByMe: !nextReposted,
+                  reposts: Math.max(0, v.reposts - delta),
+                }
+              : v
+          )
+        );
+      }
+    }
+  };
+
+  const handleToggleFollow = async (creatorId: string) => {
+    const exists = followedCreatorIds.includes(creatorId);
+    const shouldFollow = !exists;
+
+    setFollowedCreatorIds((prev) =>
+      shouldFollow
+        ? prev.includes(creatorId)
+          ? prev
+          : [...prev, creatorId]
+        : prev.filter((id) => id !== creatorId)
+    );
+    showToast(shouldFollow ? 'Following creator' : 'Unfollowed creator');
+
+    if (authUser && creatorId !== authUser.id) {
+      const { error } = await persistFollowToggle(
+        authUser.id,
+        creatorId,
+        shouldFollow
+      );
+      if (error) {
+        setFollowedCreatorIds((prev) =>
+          shouldFollow
+            ? prev.filter((id) => id !== creatorId)
+            : prev.includes(creatorId)
+              ? prev
+              : [...prev, creatorId]
+        );
+        showToast(error);
+      }
+    }
   };
 
   const handleAddComment = async (videoId: string, text: string) => {
@@ -342,18 +850,30 @@ export default function App() {
         return;
       }
       setVideos((prev) =>
-        prev.map((v) =>
-          v.id === videoId
-            ? {
-                ...v,
-                commentsCount: v.commentsCount + 1,
-                comments: [comment, ...v.comments],
-              }
-            : v
-        )
+        prev.map((v) => {
+          if (v.id !== videoId) return v;
+          if (v.comments.some((c) => c.id === comment.id)) return v;
+          return {
+            ...v,
+            commentsCount: v.commentsCount + 1,
+            comments: [comment, ...v.comments],
+          };
+        })
       );
+      realtimeClient.emitComment(videoId, comment);
       return;
     }
+
+    const newComment = {
+      id: `cm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      authorHandle: activeCreator.handle,
+      authorName: activeCreator.displayName,
+      authorColor: activeCreator.avatarColor,
+      text,
+      createdAt: 'Just now',
+      likes: 0,
+      likedByMe: false,
+    };
 
     setVideos((prev) =>
       prev.map((v) => {
@@ -361,22 +881,11 @@ export default function App() {
         return {
           ...v,
           commentsCount: v.commentsCount + 1,
-          comments: [
-            {
-              id: `cm-${Date.now()}`,
-              authorHandle: activeCreator.handle,
-              authorName: activeCreator.displayName,
-              authorColor: activeCreator.avatarColor,
-              text,
-              createdAt: 'Just now',
-              likes: 0,
-              likedByMe: false,
-            },
-            ...v.comments,
-          ],
+          comments: [newComment, ...v.comments],
         };
       })
     );
+    realtimeClient.emitComment(videoId, newComment);
   };
 
   const handleToggleCommentLike = (videoId: string, commentId: string) => {
@@ -403,23 +912,116 @@ export default function App() {
     setVideos((prev) =>
       prev.map((v) => (v.id === videoId ? { ...v, shares: v.shares + 1 } : v))
     );
+    realtimeClient.emitShare(videoId);
+    persistShareIncrement(videoId);
     showToast(label);
   };
 
-  const handleJumpToVideo = (videoId: string) => {
-    setActiveCategory('For You');
-    setActiveNav('home');
-    const idx = videos.findIndex((v) => v.id === videoId);
-    const targetIdx = idx >= 0 ? idx : 0;
-    setActiveIndex(targetIdx);
-    window.requestAnimationFrame(() => {
-      if (feedScrollRef.current) {
-        feedScrollRef.current.scrollTo({
-          top: targetIdx * feedScrollRef.current.clientHeight,
-          behavior: 'auto',
-        });
+  const ensureThreadForCreator = useCallback(
+    (creator: Creator): string => {
+      const me = activeIdentityRef.current;
+      const uuidRe =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const derivedThreadId =
+        uuidRe.test(me.id) && uuidRe.test(creator.id)
+          ? makePairThreadKey(me.id, creator.id)
+          : `dm-${creator.id}`;
+
+      const existingMatch = threads.find(
+        (t) =>
+          t.id === derivedThreadId ||
+          t.recipientId === creator.id ||
+          t.creatorHandle === creator.handle
+      );
+      if (existingMatch) {
+        return existingMatch.id;
       }
-    });
+
+      setThreads((prev) => {
+        if (
+          prev.some(
+            (t) =>
+              t.id === derivedThreadId ||
+              t.recipientId === creator.id ||
+              t.creatorHandle === creator.handle
+          )
+        ) {
+          return prev;
+        }
+        const created: DirectThread = {
+          id: derivedThreadId,
+          recipientId: creator.id,
+          creatorHandle: creator.handle,
+          creatorName: creator.displayName,
+          creatorColor: creator.avatarColor,
+          lastActive: 'now',
+          unread: false,
+          messages: [],
+        };
+        return [created, ...prev];
+      });
+      return derivedThreadId;
+    },
+    [threads]
+  );
+
+  const handleSendVideoDM = (
+    recipient: Creator,
+    video: VideoItem,
+    note?: string
+  ) => {
+    const me = activeIdentityRef.current;
+    const threadId = ensureThreadForCreator(recipient);
+    const messageId = `msg-${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2, 6)}`;
+    const timeStr = formatClockNow();
+
+    const sharedVideo: SharedVideoPreview = {
+      videoId: video.id,
+      videoUrl: video.videoUrl,
+      posterUrl: video.posterUrl,
+      caption: video.caption,
+      creatorHandle: video.creator.handle,
+      creatorName: video.creator.displayName,
+      audioTitle: video.audioTitle,
+    };
+
+    const text = note?.trim() || '';
+
+    const payload: ChatBroadcastPayload = {
+      id: messageId,
+      threadId,
+      recipientId: recipient.id,
+      recipientHandle: recipient.handle,
+      recipientName: recipient.displayName,
+      recipientColor: recipient.avatarColor,
+      senderId: me.id,
+      senderHandle: me.handle,
+      senderName: me.name,
+      senderColor: me.color,
+      text,
+      time: timeStr,
+      sharedVideo,
+    };
+
+    mergeIncomingChatMessage(payload);
+    realtimeClient.emitChatMessage(payload);
+
+    if (authUser) {
+      persistDirectMessage({
+        senderId: authUser.id,
+        recipientId: recipient.id,
+        text,
+        sharedVideo,
+      });
+    }
+  };
+
+  const handleOpenChatWithCreator = (creator: Creator) => {
+    const threadId = ensureThreadForCreator(creator);
+    setInboxOpenThreadId(threadId);
+    setActiveNav('inbox');
   };
 
   const handlePublishVideo = (newVideo: VideoItem) => {
@@ -442,30 +1044,40 @@ export default function App() {
   };
 
   const handleSendMessage = (threadId: string, text: string) => {
-    const now = new Date();
-    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(
-      now.getMinutes()
-    ).padStart(2, '0')}`;
-    setThreads((prev) =>
-      prev.map((t) =>
-        t.id === threadId
-          ? {
-              ...t,
-              unread: false,
-              lastActive: 'now',
-              messages: [
-                ...t.messages,
-                {
-                  id: `msg-${Date.now()}`,
-                  sender: 'me',
-                  text,
-                  time: timeStr,
-                },
-              ],
-            }
-          : t
-      )
-    );
+    const me = activeIdentityRef.current;
+    const targetThread = threads.find((t) => t.id === threadId);
+    if (!targetThread) return;
+
+    const messageId = `msg-${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2, 6)}`;
+    const timeStr = formatClockNow();
+
+    const payload: ChatBroadcastPayload = {
+      id: messageId,
+      threadId: targetThread.id,
+      recipientId: targetThread.recipientId,
+      recipientHandle: targetThread.creatorHandle,
+      recipientName: targetThread.creatorName,
+      recipientColor: targetThread.creatorColor,
+      senderId: me.id,
+      senderHandle: me.handle,
+      senderName: me.name,
+      senderColor: me.color,
+      text,
+      time: timeStr,
+    };
+
+    mergeIncomingChatMessage(payload);
+    realtimeClient.emitChatMessage(payload);
+
+    if (authUser && targetThread.recipientId) {
+      persistDirectMessage({
+        senderId: authUser.id,
+        recipientId: targetThread.recipientId,
+        text,
+      });
+    }
   };
 
   const commentsSheetVideo =
@@ -485,7 +1097,7 @@ export default function App() {
             type="button"
             onClick={() => {
               setActiveNav('home');
-              handleSelectCategory('For You');
+              handleRefreshTrending();
             }}
             className="px-2 flex items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF0050] rounded-lg"
           >
@@ -588,7 +1200,7 @@ export default function App() {
               />
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-white truncate">
-                  {userProfile.displayName}
+                  {userProfile.fullName || userProfile.displayName}
                 </div>
                 <div className="text-[11px] text-white/50 truncate">
                   {userProfile.handle}
@@ -619,6 +1231,7 @@ export default function App() {
                 <TopCategoryTabs
                   activeCategory={activeCategory}
                   onSelectCategory={handleSelectCategory}
+                  onRefreshTrending={handleRefreshTrending}
                   onOpenSearch={() => {
                     setDiscoverInitialQuery('');
                     setActiveNav('discover');
@@ -632,6 +1245,7 @@ export default function App() {
                 <TopCategoryTabs
                   activeCategory={activeCategory}
                   onSelectCategory={handleSelectCategory}
+                  onRefreshTrending={handleRefreshTrending}
                   onOpenSearch={() => {
                     setDiscoverInitialQuery('');
                     setActiveNav('discover');
@@ -674,6 +1288,7 @@ export default function App() {
                         onToggleLike={handleToggleLike}
                         onEnsureLike={handleEnsureLike}
                         onToggleBookmark={handleToggleBookmark}
+                        onToggleRepost={handleToggleRepost}
                         onToggleFollow={handleToggleFollow}
                         onOpenComments={(id) => setCommentsVideoId(id)}
                         onOpenShare={(v) => setShareVideo(v)}
@@ -752,9 +1367,13 @@ export default function App() {
           <InboxView
             notifications={notifications}
             threads={threads}
+            contacts={directoryCreators}
+            initialThreadId={inboxOpenThreadId}
+            onClearInitialThread={() => setInboxOpenThreadId(null)}
             onMarkAllRead={handleMarkAllRead}
             onSelectVideo={handleJumpToVideo}
             onSendMessage={handleSendMessage}
+            onStartThreadWithCreator={ensureThreadForCreator}
           />
         )}
 
@@ -778,6 +1397,7 @@ export default function App() {
             onSignOut={handleSignOut}
             onSelectVideo={handleJumpToVideo}
             onOpenUpload={() => setActiveNav('upload')}
+            onShareProfileLink={() => showToast('Profile deep link copied')}
           />
         )}
       </main>
@@ -803,11 +1423,16 @@ export default function App() {
         />
       </div>
 
-      {/* Share Sheet */}
+      {/* Share Sheet (Deep Links + In-App DM Video Sharing + Repost) */}
       <ShareSheet
         video={shareVideo}
+        contacts={directoryCreators}
+        currentUserId={authUser?.id}
         onClose={() => setShareVideo(null)}
         onShareComplete={handleShareComplete}
+        onSendVideoDM={handleSendVideoDM}
+        onOpenChatWithCreator={handleOpenChatWithCreator}
+        onRepostVideo={handleToggleRepost}
       />
 
       {/* Creator Profile Modal */}
@@ -821,6 +1446,8 @@ export default function App() {
         }
         onToggleFollow={handleToggleFollow}
         onSelectVideo={handleJumpToVideo}
+        onMessageCreator={handleOpenChatWithCreator}
+        onCopyProfileLink={() => showToast('Profile deep link copied')}
         onClose={() => setInspectedCreator(null)}
       />
 

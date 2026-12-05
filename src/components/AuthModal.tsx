@@ -1,15 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Calendar,
+  Globe,
   Loader2,
   Lock,
   Mail,
+  Phone,
   RefreshCw,
   ShieldCheck,
   User as UserIcon,
   X,
 } from 'lucide-react';
+import { ALL_COUNTRIES, POPULAR_DIAL_CODES } from '../data/countries';
 import { supabase } from '../lib/supabase';
+import { ensureUserProfile } from '../services/supabaseService';
 
 interface AuthModalProps {
   open: boolean;
@@ -22,6 +27,29 @@ interface AuthModalProps {
 const OTP_LENGTH = 6;
 const RESEND_COOLDOWN_SEC = 45;
 
+const GENDER_OPTIONS = [
+  'Female',
+  'Male',
+  'Non-binary',
+  'Prefer not to say',
+] as const;
+
+function getMaxBirthdayIso(): string {
+  const d = new Date();
+  d.setFullYear(d.getFullYear() - 13);
+  return d.toISOString().split('T')[0] ?? '2012-01-01';
+}
+
+function normalizeE164Phone(dialCode: string, localNumber: string): string {
+  const cleanDial = dialCode.replace(/[^\d+]/g, '');
+  let digits = localNumber.replace(/\D/g, '');
+  // Strip leading zero common in local formats (e.g. 0911... -> 911...)
+  if (digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  return `${cleanDial.startsWith('+') ? cleanDial : `+${cleanDial}`}${digits}`;
+}
+
 export function AuthModal({
   open,
   initialMode = 'login',
@@ -30,12 +58,25 @@ export function AuthModal({
   onAuthSuccess,
 }: AuthModalProps) {
   const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
+  const [loginMethod, setLoginMethod] = useState<'password' | 'otp'>('password');
   const [step, setStep] = useState<'credentials' | 'otp'>('credentials');
-  const [email, setEmail] = useState('');
+  const [otpFlow, setOtpFlow] = useState<'signup' | 'login'>('signup');
+
+  // Shared credentials
+  const [dialCode, setDialCode] = useState('+251');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [emailInput, setEmailInput] = useState('');
   const [pendingEmail, setPendingEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [displayName, setDisplayName] = useState('');
-  const [handle, setHandle] = useState('');
+
+  // Complete onboarding registration fields
+  const [fullName, setFullName] = useState('');
+  const [country, setCountry] = useState('Ethiopia');
+  const [gender, setGender] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [dialManuallyChanged, setDialManuallyChanged] = useState(false);
+
+  // OTP state
   const [otpDigits, setOtpDigits] = useState<string[]>(
     Array(OTP_LENGTH).fill('')
   );
@@ -46,8 +87,8 @@ export function AuthModal({
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const maxBirthday = useMemo(() => getMaxBirthdayIso(), []);
 
-  // Reset transient OTP state when modal opens/closes
   useEffect(() => {
     if (!open) {
       setStep('credentials');
@@ -60,7 +101,6 @@ export function AuthModal({
     }
   }, [open, initialMode]);
 
-  // Resend cooldown ticker
   useEffect(() => {
     if (resendCooldown <= 0) return;
     const timer = window.setTimeout(() => {
@@ -69,7 +109,6 @@ export function AuthModal({
     return () => window.clearTimeout(timer);
   }, [resendCooldown]);
 
-  // Auto-focus first OTP input when entering verification step
   useEffect(() => {
     if (open && step === 'otp') {
       const id = window.setTimeout(() => {
@@ -81,7 +120,15 @@ export function AuthModal({
 
   if (!open) return null;
 
-  const verifyOtpCode = async (digits: string[]) => {
+  const handleCountryChange = (selectedCountryName: string) => {
+    setCountry(selectedCountryName);
+    if (!dialManuallyChanged) {
+      const match = ALL_COUNTRIES.find((c) => c.name === selectedCountryName);
+      if (match) setDialCode(match.dialCode);
+    }
+  };
+
+  const verifyEmailOtpCode = async (digits: string[]) => {
     const token = digits.join('');
     if (!/^\d{6}$/.test(token)) {
       setErrorMsg('Please enter all 6 digits of your verification code.');
@@ -92,10 +139,10 @@ export function AuthModal({
     setInfoMsg(null);
     setLoading(true);
     try {
-      const { error } = await supabase.auth.verifyOtp({
+      const { data, error } = await supabase.auth.verifyOtp({
         email: pendingEmail,
         token,
-        type: 'signup',
+        type: otpFlow === 'signup' ? 'signup' : 'email',
       });
 
       if (error) {
@@ -103,9 +150,16 @@ export function AuthModal({
         return;
       }
 
-      onAuthSuccess('Email verified — welcome to Global Video', {
-        redirectToFeed: true,
-      });
+      if (data.user) {
+        await ensureUserProfile(data.user);
+      }
+
+      onAuthSuccess(
+        otpFlow === 'signup'
+          ? 'Email verified — welcome to Global Video'
+          : 'Signed in to Global Video',
+        { redirectToFeed: true }
+      );
       onClose();
     } catch {
       setErrorMsg('Network error while verifying code. Please try again.');
@@ -119,62 +173,153 @@ export function AuthModal({
     setErrorMsg(null);
     setInfoMsg(null);
 
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail || !password) {
-      setErrorMsg('Please enter your email and password.');
+    const trimmedEmail = emailInput.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setErrorMsg('Please enter a valid email address.');
       return;
     }
 
-    setLoading(true);
-    try {
-      if (mode === 'login') {
-        const { error } = await supabase.auth.signInWithPassword({
-          email: trimmedEmail,
-          password,
-        });
-        if (error) {
-          setErrorMsg(error.message);
-          return;
-        }
-        onAuthSuccess('Signed in to Global Video');
-        onClose();
-      } else {
-        const cleanDisplay =
-          displayName.trim() || trimmedEmail.split('@')[0] || 'Creator';
-        const cleanHandle =
-          '@' +
-          (handle.trim() || cleanDisplay)
-            .replace(/^@/, '')
-            .toLowerCase()
-            .replace(/[^a-z0-9._]/g, '');
-
-        const { data, error } = await supabase.auth.signUp({
-          email: trimmedEmail,
-          password,
-          options: {
-            data: {
-              display_name: cleanDisplay,
-              handle: cleanHandle,
+    if (mode === 'login') {
+      setLoading(true);
+      try {
+        if (loginMethod === 'otp') {
+          const { error } = await supabase.auth.signInWithOtp({
+            email: trimmedEmail,
+            options: {
+              shouldCreateUser: false,
             },
-          },
-        });
-
-        if (error) {
-          setErrorMsg(error.message);
-          return;
-        }
-
-        if (data.session) {
-          onAuthSuccess('Account created and signed in', {
-            redirectToFeed: true,
           });
-          onClose();
-        } else {
+          if (error) {
+            if (/signups not allowed/i.test(error.message)) {
+              setErrorMsg(
+                'No account found for this email. Switch to Sign up to create your account.'
+              );
+            } else {
+              setErrorMsg(error.message);
+            }
+            return;
+          }
           setPendingEmail(trimmedEmail);
+          setOtpFlow('login');
           setOtpDigits(Array(OTP_LENGTH).fill(''));
           setResendCooldown(RESEND_COOLDOWN_SEC);
+          setInfoMsg('Check your email for your 6-digit login code.');
           setStep('otp');
+          return;
         }
+
+        if (!password) {
+          setErrorMsg('Please enter your password.');
+          setLoading(false);
+          return;
+        }
+
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: trimmedEmail,
+          password,
+        });
+        if (error) {
+          setErrorMsg(error.message);
+          return;
+        }
+        if (data.user) {
+          await ensureUserProfile(data.user);
+        }
+        onAuthSuccess('Signed in to Global Video', { redirectToFeed: true });
+        onClose();
+      } catch {
+        setErrorMsg('Network error. Please check your connection and try again.');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    // Sign Up validation — all required profile & auth fields
+    const trimmedName = fullName.trim();
+    if (trimmedName.length < 2) {
+      setErrorMsg('Please enter your full name.');
+      return;
+    }
+    if (!country) {
+      setErrorMsg('Please select your country.');
+      return;
+    }
+    if (!gender) {
+      setErrorMsg('Please select your gender.');
+      return;
+    }
+    if (!dateOfBirth) {
+      setErrorMsg('Please enter your date of birth.');
+      return;
+    }
+    if (dateOfBirth > maxBirthday) {
+      setErrorMsg('You must be at least 13 years old to register.');
+      return;
+    }
+    const e164Phone = normalizeE164Phone(dialCode, phoneInput);
+    if (!/^\+\d{7,15}$/.test(e164Phone)) {
+      setErrorMsg('Please enter a valid international mobile phone number.');
+      return;
+    }
+    if (password.length < 6) {
+      setErrorMsg('Password must be at least 6 characters.');
+      return;
+    }
+
+    const baseSlug = trimmedName
+      .toLowerCase()
+      .replace(/[^a-z0-9._]/g, '');
+    const autoHandle = `@${baseSlug || `user${Date.now().toString().slice(-4)}`}`;
+
+    setLoading(true);
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email: trimmedEmail,
+        password,
+        options: {
+          data: {
+            full_name: trimmedName,
+            display_name: trimmedName,
+            handle: autoHandle,
+            country,
+            gender,
+            date_of_birth: dateOfBirth,
+            phone: e164Phone,
+          },
+        },
+      });
+
+      if (error) {
+        setErrorMsg(error.message);
+        return;
+      }
+
+      if (
+        data.user &&
+        Array.isArray(data.user.identities) &&
+        data.user.identities.length === 0
+      ) {
+        setErrorMsg(
+          'An account with this email already exists. Please log in instead.'
+        );
+        return;
+      }
+
+      if (data.session) {
+        if (data.user) {
+          await ensureUserProfile(data.user);
+        }
+        onAuthSuccess('Account created and signed in', {
+          redirectToFeed: true,
+        });
+        onClose();
+      } else {
+        setPendingEmail(trimmedEmail);
+        setOtpFlow('signup');
+        setOtpDigits(Array(OTP_LENGTH).fill(''));
+        setResendCooldown(RESEND_COOLDOWN_SEC);
+        setStep('otp');
       }
     } catch {
       setErrorMsg('Network error. Please check your connection and try again.');
@@ -194,7 +339,6 @@ export function AuthModal({
       return;
     }
 
-    // Handle multi-digit input (e.g. mobile OS autofill or fast paste)
     if (digitsOnly.length > 1) {
       const next = [...otpDigits];
       for (let i = 0; i < OTP_LENGTH - index && i < digitsOnly.length; i++) {
@@ -204,7 +348,7 @@ export function AuthModal({
       const focusIdx = Math.min(OTP_LENGTH - 1, index + digitsOnly.length);
       otpRefs.current[focusIdx]?.focus();
       if (next.every((d) => d.length === 1)) {
-        verifyOtpCode(next);
+        verifyEmailOtpCode(next);
       }
       return;
     }
@@ -216,7 +360,7 @@ export function AuthModal({
     if (index < OTP_LENGTH - 1) {
       otpRefs.current[index + 1]?.focus();
     } else if (next.every((d) => d.length === 1)) {
-      verifyOtpCode(next);
+      verifyEmailOtpCode(next);
     }
   };
 
@@ -263,7 +407,7 @@ export function AuthModal({
     otpRefs.current[focusIdx]?.focus();
 
     if (pasted.length === OTP_LENGTH) {
-      verifyOtpCode(next);
+      verifyEmailOtpCode(next);
     }
   };
 
@@ -273,20 +417,28 @@ export function AuthModal({
     setInfoMsg(null);
     setResending(true);
     try {
-      const { error } = await supabase.auth.resend({
-        type: 'signup',
-        email: pendingEmail,
-      });
+      const { error } =
+        otpFlow === 'signup'
+          ? await supabase.auth.resend({
+              type: 'signup',
+              email: pendingEmail,
+            })
+          : await supabase.auth.signInWithOtp({
+              email: pendingEmail,
+              options: {
+                shouldCreateUser: false,
+              },
+            });
       if (error) {
         setErrorMsg(error.message);
         return;
       }
-      setInfoMsg('A new 6-digit code has been sent to your email.');
+      setInfoMsg('A new 6-digit verification code has been sent to your email.');
       setResendCooldown(RESEND_COOLDOWN_SEC);
       setOtpDigits(Array(OTP_LENGTH).fill(''));
       otpRefs.current[0]?.focus();
     } catch {
-      setErrorMsg('Could not resend code. Please try again.');
+      setErrorMsg('Could not resend verification code. Please try again.');
     } finally {
       setResending(false);
     }
@@ -294,12 +446,12 @@ export function AuthModal({
 
   const handleOtpSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    verifyOtpCode(otpDigits);
+    verifyEmailOtpCode(otpDigits);
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -313,7 +465,7 @@ export function AuthModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-[#0E1015] border-t sm:border border-white/15 rounded-t-3xl sm:rounded-3xl p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-white shadow-2xl"
+        className="w-full max-w-md max-h-[92dvh] overflow-y-auto bg-[#0D0F14] border-t sm:border border-white/15 rounded-t-3xl sm:rounded-3xl p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-white shadow-2xl"
       >
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2.5">
@@ -325,7 +477,9 @@ export function AuthModal({
                   setErrorMsg(null);
                   setInfoMsg(null);
                 }}
-                aria-label="Back to sign up"
+                aria-label={
+                  otpFlow === 'signup' ? 'Back to sign up' : 'Back to log in'
+                }
                 className="min-h-[36px] min-w-[36px] -ml-1.5 flex items-center justify-center text-white/75 hover:text-white rounded-full hover:bg-white/5"
               >
                 <ArrowLeft className="w-5 h-5" />
@@ -340,7 +494,9 @@ export function AuthModal({
             )}
             <h2 className="text-lg font-display font-bold tracking-tight">
               {step === 'otp'
-                ? 'Verify your email'
+                ? otpFlow === 'signup'
+                  ? 'Verify your email'
+                  : 'Enter login code'
                 : mode === 'login'
                 ? 'Log in to Global Video'
                 : 'Create your account'}
@@ -363,18 +519,17 @@ export function AuthModal({
                 <ShieldCheck className="w-6 h-6 text-[#00F2EA]" />
               </div>
               <p className="text-sm text-white/80 leading-relaxed">
-                Enter the 6-digit verification code sent to
+                Enter the 6-digit code sent to
               </p>
               <p className="text-sm font-semibold text-white mt-0.5 break-all">
                 {pendingEmail}
               </p>
             </div>
 
-            {/* 6-digit OTP input boxes */}
             <div
               className="grid grid-cols-6 gap-2 sm:gap-2.5"
               role="group"
-              aria-label="6-digit verification code"
+              aria-label="6-digit email verification code"
             >
               {otpDigits.map((digit, idx) => (
                 <input
@@ -386,18 +541,18 @@ export function AuthModal({
                   inputMode="numeric"
                   pattern="[0-9]*"
                   autoComplete={idx === 0 ? 'one-time-code' : 'off'}
-                  maxLength={6}
+                  maxLength={idx === 0 ? OTP_LENGTH : 1}
                   value={digit}
-                  aria-label={`Verification digit ${idx + 1}`}
+                  aria-label={`Verification digit ${idx + 1} of ${OTP_LENGTH}`}
                   onChange={(e) => handleOtpChange(idx, e.target.value)}
                   onKeyDown={(e) => handleOtpKeyDown(idx, e)}
                   onPaste={handleOtpPaste}
                   onFocus={(e) => e.currentTarget.select()}
                   disabled={loading}
-                  className={`h-13 sm:h-14 w-full text-center text-xl font-display font-bold tabular-nums rounded-xl bg-black border text-white transition-all focus:outline-none ${
+                  className={`h-13 sm:h-14 w-full text-center text-xl font-display font-bold tabular-nums rounded-xl bg-black border text-white transition-all focus:outline-none focus:ring-2 focus:ring-[#00F2EA]/25 ${
                     digit
                       ? 'border-[#00F2EA] shadow-[0_0_12px_rgba(0,242,234,0.22)]'
-                      : 'border-white/15 focus:border-[#FF0050]'
+                      : 'border-white/15 focus:border-[#00F2EA]'
                   }`}
                 />
               ))}
@@ -451,13 +606,13 @@ export function AuthModal({
         ) : (
           <>
             {reasonMessage && (
-              <p className="mb-4 text-xs text-white/75 bg-[#181B22] border border-white/10 rounded-xl px-3.5 py-2.5">
+              <p className="mb-4 text-xs text-white/75 bg-[#161820] border border-white/10 rounded-xl px-3.5 py-2.5">
                 {reasonMessage}
               </p>
             )}
 
             {/* Mode switch */}
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black border border-white/10 mb-5">
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black border border-white/10 mb-4">
               <button
                 type="button"
                 onClick={() => {
@@ -490,53 +645,206 @@ export function AuthModal({
               </button>
             </div>
 
-            <form onSubmit={handleSubmitCredentials} className="space-y-3.5">
+            <form onSubmit={handleSubmitCredentials} className="space-y-3">
+              {mode === 'login' && (
+                <div className="flex items-center justify-end gap-2 text-[11px]">
+                  <span className="text-white/45">Sign in with:</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginMethod('password');
+                      setErrorMsg(null);
+                    }}
+                    className={`font-semibold px-2 py-1 rounded-md ${
+                      loginMethod === 'password'
+                        ? 'text-[#00F2EA] bg-[#00F2EA]/10'
+                        : 'text-white/55 hover:text-white'
+                    }`}
+                  >
+                    Password
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginMethod('otp');
+                      setErrorMsg(null);
+                    }}
+                    className={`font-semibold px-2 py-1 rounded-md ${
+                      loginMethod === 'otp'
+                        ? 'text-[#00F2EA] bg-[#00F2EA]/10'
+                        : 'text-white/55 hover:text-white'
+                    }`}
+                  >
+                    Email Code
+                  </button>
+                </div>
+              )}
+
               {mode === 'signup' && (
-                <div className="grid grid-cols-2 gap-3">
+                <>
                   <div>
                     <label
-                      htmlFor="auth-display-name"
-                      className="block text-xs font-medium text-white/70 mb-1"
+                      htmlFor="auth-full-name"
+                      className="block text-xs font-medium text-white/75 mb-1"
                     >
-                      Display name
+                      Full Name <span className="text-[#FF0050]">*</span>
                     </label>
                     <div className="relative">
                       <UserIcon className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
-                        id="auth-display-name"
+                        id="auth-full-name"
                         type="text"
-                        value={displayName}
-                        onChange={(e) => setDisplayName(e.target.value)}
-                        placeholder="Alex Mercer"
-                        className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/10 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#FF2E54]"
+                        required
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="Abebe Bikila"
+                        className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA]"
                       />
                     </div>
                   </div>
+
                   <div>
                     <label
-                      htmlFor="auth-handle"
-                      className="block text-xs font-medium text-white/70 mb-1"
+                      htmlFor="auth-country"
+                      className="block text-xs font-medium text-white/75 mb-1"
                     >
-                      Handle
+                      Country <span className="text-[#FF0050]">*</span>
                     </label>
-                    <input
-                      id="auth-handle"
-                      type="text"
-                      value={handle}
-                      onChange={(e) => setHandle(e.target.value)}
-                      placeholder="@alex.mercer"
-                      className="w-full h-11 px-3 rounded-xl bg-black border border-white/10 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#FF2E54]"
-                    />
+                    <div className="relative">
+                      <Globe className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <select
+                        id="auth-country"
+                        required
+                        value={country}
+                        onChange={(e) => handleCountryChange(e.target.value)}
+                        className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white focus:outline-none focus:border-[#00F2EA]"
+                      >
+                        <option value="" disabled>
+                          Select your country
+                        </option>
+                        {ALL_COUNTRIES.map((c) => (
+                          <option key={c.code} value={c.name} className="bg-[#0D0F14] text-white">
+                            {c.flag} {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
-                </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="auth-gender"
+                        className="block text-xs font-medium text-white/75 mb-1"
+                      >
+                        Gender <span className="text-[#FF0050]">*</span>
+                      </label>
+                      <select
+                        id="auth-gender"
+                        required
+                        value={gender}
+                        onChange={(e) => setGender(e.target.value)}
+                        className="w-full h-11 px-3 rounded-xl bg-black border border-white/15 text-sm text-white focus:outline-none focus:border-[#00F2EA]"
+                      >
+                        <option value="" disabled>
+                          Select gender
+                        </option>
+                        {GENDER_OPTIONS.map((g) => (
+                          <option key={g} value={g} className="bg-[#0D0F14] text-white">
+                            {g}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="auth-dob"
+                        className="block text-xs font-medium text-white/75 mb-1"
+                      >
+                        Birthday <span className="text-[#FF0050]">*</span>
+                      </label>
+                      <div className="relative">
+                        <Calendar className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="auth-dob"
+                          type="date"
+                          required
+                          max={maxBirthday}
+                          min="1920-01-01"
+                          value={dateOfBirth}
+                          onChange={(e) => setDateOfBirth(e.target.value)}
+                          className="w-full h-11 pl-9 pr-2 rounded-xl bg-black border border-white/15 text-sm text-white focus:outline-none focus:border-[#00F2EA] [color-scheme:dark]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="auth-phone"
+                      className="block text-xs font-medium text-white/75 mb-1"
+                    >
+                      Mobile Phone Number <span className="text-[#FF0050]">*</span>
+                    </label>
+                    <div className="flex gap-2">
+                      <select
+                        aria-label="Country dial code"
+                        value={dialCode}
+                        onChange={(e) => {
+                          setDialCode(e.target.value);
+                          setDialManuallyChanged(true);
+                        }}
+                        className="w-[116px] shrink-0 h-11 px-2.5 rounded-xl bg-black border border-white/15 text-xs font-semibold text-white focus:outline-none focus:border-[#00F2EA]"
+                      >
+                        <optgroup label="Popular" className="bg-[#0D0F14] text-white">
+                          {POPULAR_DIAL_CODES.map((c) => (
+                            <option
+                              key={`pop-${c.code}`}
+                              value={c.dialCode}
+                              className="bg-[#0D0F14] text-white"
+                            >
+                              {c.flag} {c.dialCode} {c.code}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="All Countries" className="bg-[#0D0F14] text-white">
+                          {ALL_COUNTRIES.map((c) => (
+                            <option
+                              key={`all-${c.code}`}
+                              value={c.dialCode}
+                              className="bg-[#0D0F14] text-white"
+                            >
+                              {c.flag} {c.dialCode} {c.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      </select>
+                      <div className="relative flex-1 min-w-0">
+                        <Phone className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="auth-phone"
+                          type="tel"
+                          required
+                          autoComplete="tel-national"
+                          value={phoneInput}
+                          onChange={(e) => setPhoneInput(e.target.value)}
+                          placeholder="911 234 567"
+                          className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA] tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </>
               )}
 
               <div>
                 <label
                   htmlFor="auth-email"
-                  className="block text-xs font-medium text-white/70 mb-1"
+                  className="block text-xs font-medium text-white/75 mb-1"
                 >
-                  Email
+                  Email Address{' '}
+                  {mode === 'signup' && <span className="text-[#FF0050]">*</span>}
                 </label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -545,38 +853,41 @@ export function AuthModal({
                     type="email"
                     required
                     autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
                     placeholder="you@example.com"
-                    className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/10 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#FF2E54]"
+                    className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA]"
                   />
                 </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="auth-password"
-                  className="block text-xs font-medium text-white/70 mb-1"
-                >
-                  Password
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    id="auth-password"
-                    type="password"
-                    required
-                    minLength={6}
-                    autoComplete={
-                      mode === 'login' ? 'current-password' : 'new-password'
-                    }
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="At least 6 characters"
-                    className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/10 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#FF2E54]"
-                  />
+              {(mode === 'signup' || loginMethod === 'password') && (
+                <div>
+                  <label
+                    htmlFor="auth-password"
+                    className="block text-xs font-medium text-white/75 mb-1"
+                  >
+                    Password{' '}
+                    {mode === 'signup' && <span className="text-[#FF0050]">*</span>}
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="auth-password"
+                      type="password"
+                      required
+                      minLength={6}
+                      autoComplete={
+                        mode === 'login' ? 'current-password' : 'new-password'
+                      }
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="At least 6 characters"
+                      className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA]"
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
 
               {errorMsg && (
                 <p
@@ -599,10 +910,16 @@ export function AuthModal({
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full h-11 rounded-xl bg-[#FF2E54] hover:bg-[#e82449] disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors mt-2"
+                className="w-full h-11 rounded-xl bg-gradient-to-r from-[#FF0050] to-[#FF2E54] hover:opacity-95 disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-opacity mt-2 shadow-lg shadow-[#FF0050]/20"
               >
                 {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>{mode === 'login' ? 'Log in' : 'Create account'}</span>
+                <span>
+                  {mode === 'login'
+                    ? loginMethod === 'otp'
+                      ? 'Send Login Code'
+                      : 'Log in'
+                    : 'Create Account & Verify Email'}
+                </span>
               </button>
             </form>
           </>

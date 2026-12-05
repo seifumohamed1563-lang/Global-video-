@@ -1,28 +1,75 @@
-import { useState } from 'react';
-import { ArrowLeft, CheckCheck, Send } from 'lucide-react';
-import type { DirectThread, InboxNotification } from '../types';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  CheckCheck,
+  Film,
+  MessageSquarePlus,
+  Play,
+  Send,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { SEED_CREATORS } from '../data/seedVideos';
+import type { Creator, DirectThread, InboxNotification, SharedVideoPreview } from '../types';
 import { CreatorAvatar } from './CreatorAvatar';
 
 interface InboxViewProps {
   notifications: InboxNotification[];
   threads: DirectThread[];
+  contacts?: Creator[];
+  initialThreadId?: string | null;
+  onClearInitialThread?: () => void;
   onMarkAllRead: () => void;
   onSelectVideo: (videoId: string) => void;
   onSendMessage: (threadId: string, text: string) => void;
+  onStartThreadWithCreator: (creator: Creator) => string;
 }
 
 export function InboxView({
   notifications,
   threads,
+  contacts = [],
+  initialThreadId = null,
+  onClearInitialThread,
   onMarkAllRead,
   onSelectVideo,
   onSendMessage,
+  onStartThreadWithCreator,
 }: InboxViewProps) {
-  const [section, setSection] = useState<'activity' | 'messages'>('activity');
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [section, setSection] = useState<'activity' | 'messages'>(
+    initialThreadId ? 'messages' : 'activity'
+  );
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(
+    initialThreadId
+  );
   const [messageDraft, setMessageDraft] = useState('');
+  const [showNewChatPicker, setShowNewChatPicker] = useState(false);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (initialThreadId) {
+      setSection('messages');
+      setActiveThreadId(initialThreadId);
+      onClearInitialThread?.();
+    }
+  }, [initialThreadId, onClearInitialThread]);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
+
+  useEffect(() => {
+    if (activeThread) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [activeThread?.messages.length, activeThreadId]);
+
+  const allContacts = useMemo(() => {
+    const map = new Map<string, Creator>();
+    [...contacts, ...Object.values(SEED_CREATORS)].forEach((c) => {
+      if (!map.has(c.id)) map.set(c.id, c);
+    });
+    return Array.from(map.values());
+  }, [contacts]);
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
@@ -37,29 +84,35 @@ export function InboxView({
         aria-label={`Conversation with ${activeThread.creatorName}`}
         className="h-full w-full flex flex-col bg-black text-white pb-14 lg:pb-0"
       >
-        <header className="h-14 px-4 border-b border-white/10 flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => setActiveThreadId(null)}
-            aria-label="Back to inbox"
-            className="min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center text-white/80 hover:text-white rounded-full"
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
-          <CreatorAvatar
-            name={activeThread.creatorName}
-            handle={activeThread.creatorHandle}
-            color={activeThread.creatorColor}
-            size="sm"
-          />
-          <div className="min-w-0">
-            <div className="text-sm font-display font-bold truncate">
-              {activeThread.creatorName}
-            </div>
-            <div className="text-xs text-white/55 truncate">
-              {activeThread.creatorHandle}
+        <header className="h-14 px-4 border-b border-white/10 bg-black/90 backdrop-blur-xl flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setActiveThreadId(null)}
+              aria-label="Back to inbox"
+              className="min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center text-white/80 hover:text-white rounded-full"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <CreatorAvatar
+              name={activeThread.creatorName}
+              handle={activeThread.creatorHandle}
+              color={activeThread.creatorColor}
+              size="sm"
+            />
+            <div className="min-w-0">
+              <div className="text-sm font-display font-bold truncate">
+                {activeThread.creatorName}
+              </div>
+              <div className="text-[11px] text-white/55 truncate">
+                {activeThread.creatorHandle}
+              </div>
             </div>
           </div>
+          <span className="text-[11px] font-medium text-[#00F2EA] flex items-center gap-1.5 shrink-0">
+            <span className="w-2 h-2 rounded-full bg-[#00F2EA] animate-pulse" />
+            Live
+          </span>
         </header>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3 max-w-2xl w-full mx-auto">
@@ -70,38 +123,50 @@ export function InboxView({
                 msg.sender === 'me' ? 'items-end' : 'items-start'
               }`}
             >
-              <div
-                className={`max-w-[80%] px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed ${
-                  msg.sender === 'me'
-                    ? 'bg-[#FF2E54] text-white rounded-br-sm'
-                    : 'bg-[#181B22] text-white/95 border border-white/10 rounded-bl-sm'
-                }`}
-              >
-                {msg.text}
-              </div>
+              {msg.sharedVideo && (
+                <SharedVideoChatCard
+                  preview={msg.sharedVideo}
+                  isMine={msg.sender === 'me'}
+                  onOpenFullVideo={() => onSelectVideo(msg.sharedVideo!.videoId)}
+                />
+              )}
+              {msg.text && (
+                <div
+                  className={`max-w-[82%] px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed ${
+                    msg.sharedVideo ? 'mt-1.5' : ''
+                  } ${
+                    msg.sender === 'me'
+                      ? 'bg-gradient-to-tr from-[#FF0050] to-[#FF2E54] text-white rounded-br-sm'
+                      : 'bg-[#161922] text-white/95 border border-white/10 rounded-bl-sm'
+                  }`}
+                >
+                  {msg.text}
+                </div>
+              )}
               <span className="mt-1 text-[11px] text-white/40 tabular-nums">
                 {msg.time}
               </span>
             </div>
           ))}
+          <div ref={messagesEndRef} />
         </div>
 
         <form
           onSubmit={handleSend}
-          className="p-3 border-t border-white/10 bg-[#0D0F14] flex items-center gap-2 max-w-2xl w-full mx-auto"
+          className="p-3 border-t border-white/10 bg-[#08090D] flex items-center gap-2 max-w-2xl w-full mx-auto"
         >
           <input
             type="text"
             value={messageDraft}
             onChange={(e) => setMessageDraft(e.target.value)}
             placeholder={`Message ${activeThread.creatorName}...`}
-            className="flex-1 h-11 px-4 rounded-full bg-[#181B22] border border-white/10 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#FF2E54]"
+            className="flex-1 h-11 px-4 rounded-full bg-[#141720] border border-white/10 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#00F2EA]"
           />
           <button
             type="submit"
             disabled={!messageDraft.trim()}
             aria-label="Send message"
-            className="min-h-[44px] min-w-[44px] rounded-full bg-[#FF2E54] text-white flex items-center justify-center disabled:opacity-35"
+            className="min-h-[44px] min-w-[44px] rounded-full bg-gradient-to-tr from-[#FF0050] to-[#FF2E54] text-white flex items-center justify-center disabled:opacity-35 transition-opacity"
           >
             <Send className="w-4 h-4" />
           </button>
@@ -120,21 +185,37 @@ export function InboxView({
           <h1 className="text-lg font-display font-bold tracking-tight">
             Inbox
           </h1>
-          <button
-            type="button"
-            onClick={onMarkAllRead}
-            className="min-h-[40px] px-3 rounded-lg text-xs font-medium text-white/70 hover:text-white hover:bg-white/5 flex items-center gap-1.5"
-          >
-            <CheckCheck className="w-4 h-4" />
-            <span>Mark all read</span>
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setSection('messages');
+                setShowNewChatPicker((prev) => !prev);
+              }}
+              className="min-h-[40px] px-3 rounded-lg text-xs font-semibold text-[#00F2EA] hover:bg-white/5 flex items-center gap-1.5"
+            >
+              <MessageSquarePlus className="w-4 h-4" />
+              <span>New Chat</span>
+            </button>
+            <button
+              type="button"
+              onClick={onMarkAllRead}
+              className="min-h-[40px] px-3 rounded-lg text-xs font-medium text-white/70 hover:text-white hover:bg-white/5 flex items-center gap-1.5"
+            >
+              <CheckCheck className="w-4 h-4" />
+              <span>Mark read</span>
+            </button>
+          </div>
         </div>
 
         {/* Segmented control */}
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#111318] border border-white/8 mb-4">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0E1015] border border-white/10 mb-4">
           <button
             type="button"
-            onClick={() => setSection('activity')}
+            onClick={() => {
+              setSection('activity');
+              setShowNewChatPicker(false);
+            }}
             className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
               section === 'activity'
                 ? 'bg-[#181B22] text-white'
@@ -155,6 +236,39 @@ export function InboxView({
             Messages
           </button>
         </div>
+
+        {showNewChatPicker && (
+          <div className="mb-4 p-3 rounded-2xl bg-[#0D0F14] border border-white/12 space-y-2.5">
+            <div className="text-xs font-semibold text-white/70">
+              Start an instant conversation
+            </div>
+            <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pb-1">
+              {allContacts.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    const id = onStartThreadWithCreator(c);
+                    setActiveThreadId(id);
+                    setShowNewChatPicker(false);
+                  }}
+                  className="flex flex-col items-center gap-1.5 min-w-[66px] shrink-0 hover:opacity-90"
+                >
+                  <CreatorAvatar
+                    name={c.displayName}
+                    handle={c.handle}
+                    avatarUrl={c.avatarUrl}
+                    color={c.avatarColor}
+                    size="md"
+                  />
+                  <span className="text-[11px] text-white/85 truncate max-w-[68px]">
+                    {c.displayName.split(' ')[0]}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {section === 'activity' ? (
           <div className="divide-y divide-white/8">
@@ -181,7 +295,7 @@ export function InboxView({
                   <div className="mt-1 text-xs text-white/45 flex items-center gap-2">
                     <span>{item.timestamp}</span>
                     {item.unread && (
-                      <span className="text-[#FF2E54] font-semibold">New</span>
+                      <span className="text-[#FF0050] font-semibold">New</span>
                     )}
                   </div>
                 </div>
@@ -200,6 +314,12 @@ export function InboxView({
           <div className="divide-y divide-white/8">
             {threads.map((thread) => {
               const lastMsg = thread.messages[thread.messages.length - 1];
+              const previewText = lastMsg?.sharedVideo
+                ? lastMsg.text
+                  ? `Shared video: ${lastMsg.text}`
+                  : `Shared a video by ${lastMsg.sharedVideo.creatorHandle}`
+                : lastMsg?.text || 'Start a conversation';
+
               return (
                 <button
                   key={thread.id}
@@ -215,15 +335,21 @@ export function InboxView({
                   />
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-white truncate">
+                      <span className="text-sm font-semibold text-white truncate flex items-center gap-1.5">
                         {thread.creatorName}
+                        {thread.unread && (
+                          <span className="w-2 h-2 rounded-full bg-[#FF0050] inline-block" />
+                        )}
                       </span>
                       <span className="text-xs text-white/45 tabular-nums shrink-0">
                         {thread.lastActive}
                       </span>
                     </div>
-                    <p className="mt-0.5 text-xs text-white/65 truncate">
-                      {lastMsg ? lastMsg.text : 'Start a conversation'}
+                    <p className="mt-0.5 text-xs text-white/65 truncate flex items-center gap-1">
+                      {lastMsg?.sharedVideo && (
+                        <Film className="w-3.5 h-3.5 text-[#00F2EA] shrink-0" />
+                      )}
+                      <span className="truncate">{previewText}</span>
                     </p>
                   </div>
                 </button>
@@ -233,5 +359,104 @@ export function InboxView({
         )}
       </div>
     </section>
+  );
+}
+
+interface SharedVideoChatCardProps {
+  preview: SharedVideoPreview;
+  isMine: boolean;
+  onOpenFullVideo: () => void;
+}
+
+function SharedVideoChatCard({
+  preview,
+  isMine,
+  onOpenFullVideo,
+}: SharedVideoChatCardProps) {
+  const [playingInline, setPlayingInline] = useState(false);
+  const [muted, setMuted] = useState(true);
+
+  return (
+    <div
+      className={`w-48 rounded-2xl overflow-hidden border bg-[#0E1015] shadow-lg ${
+        isMine ? 'border-[#FF0050]/45' : 'border-white/15'
+      }`}
+    >
+      <div className="relative aspect-[9/16] bg-black">
+        {playingInline ? (
+          <video
+            src={preview.videoUrl}
+            poster={preview.posterUrl || undefined}
+            autoPlay
+            loop
+            muted={muted}
+            playsInline
+            onClick={() => setPlayingInline(false)}
+            className="w-full h-full object-cover cursor-pointer"
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => setPlayingInline(true)}
+            aria-label={`Play shared video by ${preview.creatorHandle}`}
+            className="relative w-full h-full block group"
+          >
+            {preview.posterUrl ? (
+              <img
+                src={preview.posterUrl}
+                alt={preview.caption}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <video
+                src={preview.videoUrl}
+                muted
+                playsInline
+                preload="metadata"
+                className="w-full h-full object-cover"
+              />
+            )}
+            <div className="absolute inset-0 bg-black/30 group-hover:bg-black/20 flex items-center justify-center transition-colors">
+              <span className="w-11 h-11 rounded-full bg-black/70 backdrop-blur-md border border-white/25 flex items-center justify-center text-white">
+                <Play className="w-5 h-5 fill-white ml-0.5" />
+              </span>
+            </div>
+          </button>
+        )}
+
+        {playingInline && (
+          <button
+            type="button"
+            onClick={() => setMuted((m) => !m)}
+            aria-label={muted ? 'Unmute preview' : 'Mute preview'}
+            className="absolute top-2 right-2 w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center"
+          >
+            {muted ? (
+              <VolumeX className="w-4 h-4" />
+            ) : (
+              <Volume2 className="w-4 h-4 text-[#00F2EA]" />
+            )}
+          </button>
+        )}
+
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2.5 bg-gradient-to-t from-black/90 via-black/45 to-transparent text-left">
+          <div className="text-[11px] font-bold text-white truncate">
+            {preview.creatorHandle}
+          </div>
+          <p className="text-[10.5px] text-white/80 line-clamp-2 leading-snug mt-0.5">
+            {preview.caption}
+          </p>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onClick={onOpenFullVideo}
+        className="w-full h-9 px-3 bg-[#141720] hover:bg-[#1C202C] border-t border-white/10 text-[11px] font-semibold text-[#00F2EA] flex items-center justify-center gap-1.5 transition-colors"
+      >
+        <Play className="w-3 h-3 fill-[#00F2EA]" />
+        <span>Watch full screen</span>
+      </button>
+    </div>
   );
 }

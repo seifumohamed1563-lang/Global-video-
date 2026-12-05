@@ -1,10 +1,11 @@
-import { Search } from 'lucide-react';
+import { RefreshCw, Search } from 'lucide-react';
 import { CATEGORY_TABS } from '../data/seedVideos';
 import type { CategoryTab } from '../types';
 
 interface TopCategoryTabsProps {
   activeCategory: CategoryTab;
   onSelectCategory: (category: CategoryTab) => void;
+  onRefreshTrending?: () => void;
   onOpenSearch: () => void;
   variant?: 'overlay' | 'desktop';
 }
@@ -12,6 +13,7 @@ interface TopCategoryTabsProps {
 export function TopCategoryTabs({
   activeCategory,
   onSelectCategory,
+  onRefreshTrending,
   onOpenSearch,
   variant = 'overlay',
 }: TopCategoryTabsProps) {
@@ -45,15 +47,24 @@ export function TopCategoryTabs({
             <button
               key={tab}
               type="button"
-              onClick={() => onSelectCategory(tab)}
+              onClick={() => {
+                if (tab === 'For You' && isActive && onRefreshTrending) {
+                  onRefreshTrending();
+                } else {
+                  onSelectCategory(tab);
+                }
+              }}
               aria-pressed={isActive}
-              className={`relative min-h-[40px] px-2.5 flex items-center justify-center text-[13.5px] font-display tracking-tight whitespace-nowrap shrink-0 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF0050] rounded-md ${
+              className={`relative min-h-[40px] px-2.5 flex items-center justify-center gap-1 text-[13.5px] font-display tracking-tight whitespace-nowrap shrink-0 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF0050] rounded-md ${
                 isActive
                   ? 'text-white font-bold'
                   : 'text-white/60 font-medium hover:text-white/90'
               }`}
             >
               <span>{tab}</span>
+              {tab === 'For You' && isActive && onRefreshTrending && (
+                <RefreshCw className="w-3 h-3 text-[#00F2EA]" aria-hidden="true" />
+              )}
               {isActive && (
                 <span
                   aria-hidden="true"

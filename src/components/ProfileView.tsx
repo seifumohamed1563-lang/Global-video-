@@ -9,6 +9,7 @@ import {
   LogOut,
   Play,
   Plus,
+  Share2,
 } from 'lucide-react';
 import { formatCompactCount } from '../data/seedVideos';
 import { updateUserProfile } from '../services/supabaseService';
@@ -27,6 +28,7 @@ interface ProfileViewProps {
   onSignOut: () => void;
   onSelectVideo: (videoId: string) => void;
   onOpenUpload: () => void;
+  onShareProfileLink?: (creator: Creator, url: string) => void;
 }
 
 type ProfileTab = 'videos' | 'liked' | 'saved';
@@ -42,6 +44,7 @@ export function ProfileView({
   onSignOut,
   onSelectVideo,
   onOpenUpload,
+  onShareProfileLink,
 }: ProfileViewProps) {
   const [activeTab, setActiveTab] = useState<ProfileTab>('videos');
   const [editing, setEditing] = useState(false);
@@ -162,11 +165,16 @@ export function ProfileView({
               verified={currentProfile.verified}
             />
             <h1 className="mt-3 text-xl font-display font-bold tracking-tight">
-              {currentProfile.displayName}
+              {currentProfile.fullName || currentProfile.displayName}
             </h1>
             <p className="text-xs font-medium text-white/55 mt-0.5">
               {currentProfile.handle}
-              {authEmail ? ` · ${authEmail}` : ''}
+              {currentProfile.country ? ` · ${currentProfile.country}` : ''}
+              {currentProfile.phone
+                ? ` · ${currentProfile.phone}`
+                : authEmail
+                ? ` · ${authEmail}`
+                : ''}
             </p>
             {currentProfile.bio && (
               <p className="mt-2.5 text-sm text-white/75 max-w-md leading-relaxed">
@@ -198,7 +206,7 @@ export function ProfileView({
               </div>
             </div>
 
-            <div className="mt-5 flex items-center gap-2.5">
+            <div className="mt-5 flex items-center gap-2.5 flex-wrap justify-center">
               <button
                 type="button"
                 onClick={onOpenUpload}
@@ -214,6 +222,38 @@ export function ProfileView({
               >
                 <Edit3 className="w-3.5 h-3.5" />
                 <span>Edit profile</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const profileUrl = `${window.location.origin}/?profile=${encodeURIComponent(
+                    currentProfile.handle
+                  )}`;
+                  if (
+                    typeof navigator !== 'undefined' &&
+                    typeof navigator.share === 'function'
+                  ) {
+                    try {
+                      await navigator.share({
+                        title: `${currentProfile.displayName} on Global Video`,
+                        url: profileUrl,
+                      });
+                      return;
+                    } catch {
+                      // fallback copy
+                    }
+                  }
+                  try {
+                    await navigator.clipboard.writeText(profileUrl);
+                  } catch {
+                    // ignore
+                  }
+                  onShareProfileLink?.(currentProfile, profileUrl);
+                }}
+                className="h-10 px-4 rounded-xl bg-[#181B22] hover:bg-[#222630] border border-white/10 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors"
+              >
+                <Share2 className="w-3.5 h-3.5 text-[#00F2EA]" />
+                <span>Share profile</span>
               </button>
             </div>
 

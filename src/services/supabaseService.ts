@@ -1,11 +1,23 @@
 import type { User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
-import type { CategoryTab, CommentItem, Creator, VideoItem } from '../types';
+import type {
+  CategoryTab,
+  CommentItem,
+  Creator,
+  DirectMessage,
+  SharedVideoPreview,
+  VideoItem,
+} from '../types';
 
 export interface ProfileRow {
   id: string;
   handle: string;
   display_name: string;
+  full_name?: string | null;
+  country?: string | null;
+  gender?: string | null;
+  date_of_birth?: string | null;
+  phone?: string | null;
   bio: string;
   avatar_url: string | null;
   avatar_color: string;
@@ -26,6 +38,7 @@ interface VideoRowWithRelations {
   comments_count: number;
   bookmarks_count: number;
   shares_count: number;
+  reposts_count?: number;
   created_at: string;
   profiles: ProfileRow | null;
 }
@@ -38,6 +51,16 @@ interface CommentRowWithProfile {
   likes_count: number;
   created_at: string;
   profiles: ProfileRow | null;
+}
+
+interface DirectMessageRow {
+  id: string;
+  thread_key: string;
+  sender_id: string;
+  recipient_id: string;
+  text: string;
+  shared_video: SharedVideoPreview | null;
+  created_at: string;
 }
 
 export function isSafeMediaUrl(url: string | null | undefined): string {
@@ -71,6 +94,11 @@ export function mapProfileRowToCreator(row: ProfileRow): Creator {
     id: row.id,
     handle: row.handle,
     displayName: row.display_name,
+    fullName: row.full_name || row.display_name,
+    country: row.country || undefined,
+    gender: row.gender || undefined,
+    dateOfBirth: row.date_of_birth || undefined,
+    phone: row.phone || undefined,
     bio: row.bio || '',
     avatarUrl: isSafeMediaUrl(row.avatar_url) || undefined,
     avatarColor: row.avatar_color || '#2B3344',
@@ -82,6 +110,7 @@ export function mapProfileRowToCreator(row: ProfileRow): Creator {
 
 export async function ensureUserProfile(user: User): Promise<Creator | null> {
   try {
+    const meta = user.user_metadata ?? {};
     const { data: existing, error: fetchError } = await supabase
       .from('profiles')
       .select('*')
@@ -89,7 +118,33 @@ export async function ensureUserProfile(user: User): Promise<Creator | null> {
       .maybeSingle();
 
     if (existing) {
-      return mapProfileRowToCreator(existing as ProfileRow);
+      const row = existing as ProfileRow;
+      // Backfill onboarding metadata if the trigger missed extended columns
+      const needsSync =
+        (!row.full_name && typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+        (!row.country && typeof meta.country === 'string' && meta.country.trim()) ||
+        (!row.gender && typeof meta.gender === 'string' && meta.gender.trim()) ||
+        (!row.date_of_birth && typeof meta.date_of_birth === 'string' && meta.date_of_birth.trim()) ||
+        (!row.phone && (user.phone || typeof meta.phone === 'string'));
+
+      if (needsSync) {
+        const { data: updated } = await supabase
+          .from('profiles')
+          .update({
+            full_name: (meta.full_name as string) || row.display_name,
+            country: (meta.country as string) || row.country || '',
+            gender: (meta.gender as string) || row.gender || '',
+            date_of_birth: (meta.date_of_birth as string) || row.date_of_birth || null,
+            phone: user.phone || (meta.phone as string) || row.phone || '',
+          })
+          .eq('id', user.id)
+          .select()
+          .maybeSingle();
+        if (updated) {
+          return mapProfileRowToCreator(updated as ProfileRow);
+        }
+      }
+      return mapProfileRowToCreator(row);
     }
 
     if (
@@ -99,21 +154,22 @@ export async function ensureUserProfile(user: User): Promise<Creator | null> {
       return null;
     }
 
-    const meta = user.user_metadata ?? {};
-    const rawBase =
-      (typeof meta.handle === 'string' && meta.handle.trim()) ||
-      user.email?.split('@')[0] ||
-      'creator';
-    const normalizedHandle =
-      '@' +
-      rawBase
-        .replace(/^@/, '')
-        .toLowerCase()
-        .replace(/[^a-z0-9._]/g, '');
-    const displayName =
+    const fullName =
+      (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
       (typeof meta.display_name === 'string' && meta.display_name.trim()) ||
       user.email?.split('@')[0] ||
       'Creator';
+
+    const rawBase =
+      (typeof meta.handle === 'string' && meta.handle.trim()) ||
+      fullName ||
+      user.email?.split('@')[0] ||
+      'creator';
+    const cleanedSlug = rawBase
+      .replace(/^@/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9._]/g, '');
+    const normalizedHandle = `@${cleanedSlug || `user${user.id.slice(0, 6)}`}`;
 
     const { data: inserted, error: insertErr } = await supabase
       .from('profiles')
@@ -121,7 +177,17 @@ export async function ensureUserProfile(user: User): Promise<Creator | null> {
         {
           id: user.id,
           handle: normalizedHandle,
-          display_name: displayName,
+          display_name: fullName,
+          full_name: fullName,
+          country: typeof meta.country === 'string' ? meta.country : '',
+          gender: typeof meta.gender === 'string' ? meta.gender : '',
+          date_of_birth:
+            typeof meta.date_of_birth === 'string' && meta.date_of_birth
+              ? meta.date_of_birth
+              : null,
+          phone:
+            user.phone ||
+            (typeof meta.phone === 'string' ? meta.phone : ''),
           bio: '',
           avatar_color: '#2B3344',
         },
@@ -134,7 +200,13 @@ export async function ensureUserProfile(user: User): Promise<Creator | null> {
       return {
         id: user.id,
         handle: normalizedHandle,
-        displayName,
+        displayName: fullName,
+        fullName,
+        country: typeof meta.country === 'string' ? meta.country : undefined,
+        gender: typeof meta.gender === 'string' ? meta.gender : undefined,
+        dateOfBirth:
+          typeof meta.date_of_birth === 'string' ? meta.date_of_birth : undefined,
+        phone: user.phone || (typeof meta.phone === 'string' ? meta.phone : undefined),
         bio: '',
         avatarColor: '#2B3344',
         verified: false,
@@ -151,7 +223,13 @@ export async function ensureUserProfile(user: User): Promise<Creator | null> {
 
 export async function updateUserProfile(
   userId: string,
-  updates: { displayName: string; handle: string; bio: string }
+  updates: {
+    displayName: string;
+    handle: string;
+    bio: string;
+    country?: string;
+    gender?: string;
+  }
 ): Promise<{ creator: Creator | null; error: string | null }> {
   const cleanHandle =
     '@' +
@@ -166,13 +244,22 @@ export async function updateUserProfile(
   }
 
   try {
+    const payload: Record<string, string> = {
+      display_name: updates.displayName.trim() || 'Creator',
+      full_name: updates.displayName.trim() || 'Creator',
+      handle: cleanHandle,
+      bio: updates.bio.trim(),
+    };
+    if (typeof updates.country === 'string') {
+      payload.country = updates.country;
+    }
+    if (typeof updates.gender === 'string') {
+      payload.gender = updates.gender;
+    }
+
     const { data, error } = await supabase
       .from('profiles')
-      .update({
-        display_name: updates.displayName.trim() || 'Creator',
-        handle: cleanHandle,
-        bio: updates.bio.trim(),
-      })
+      .update(payload)
       .eq('id', userId)
       .select()
       .single();
@@ -187,67 +274,61 @@ export async function updateUserProfile(
   }
 }
 
-export async function fetchRemoteVideos(currentUserId?: string): Promise<{
-  videos: VideoItem[];
-  schemaReady: boolean;
-}> {
+export async function fetchCreatorDirectory(
+  excludeUserId?: string
+): Promise<Creator[]> {
   try {
-    const { data: videoRows, error: videosErr } = await supabase
-      .from('videos')
-      .select('*, profiles (*)')
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('*')
       .order('created_at', { ascending: false })
-      .limit(50);
-
-    if (videosErr) {
-      const missingSchema =
-        videosErr.code === '42P01' || videosErr.code === 'PGRST205';
-      return { videos: [], schemaReady: !missingSchema };
-    }
-
-    const rows = (videoRows ?? []) as VideoRowWithRelations[];
-    if (rows.length === 0) {
-      return { videos: [], schemaReady: true };
-    }
-
-  const videoIds = rows.map((r) => r.id);
-
-  // Fetch comments for loaded videos
-  const { data: commentRows } = await supabase
-    .from('comments')
-    .select('*, profiles (*)')
-    .in('video_id', videoIds)
-    .order('created_at', { ascending: false });
-
-  // Fetch current user's likes
-  let likedSet = new Set<string>();
-  if (currentUserId) {
-    const { data: likeRows } = await supabase
-      .from('likes')
-      .select('video_id')
-      .eq('user_id', currentUserId)
-      .in('video_id', videoIds);
-    likedSet = new Set((likeRows ?? []).map((l: { video_id: string }) => l.video_id));
+      .limit(30);
+    if (error || !data) return [];
+    return (data as ProfileRow[])
+      .filter((r) => !excludeUserId || r.id !== excludeUserId)
+      .map(mapProfileRowToCreator);
+  } catch {
+    return [];
   }
+}
 
-  const commentsByVideo = new Map<string, CommentItem[]>();
-  ((commentRows ?? []) as CommentRowWithProfile[]).forEach((c) => {
-    const profile = c.profiles;
-    const item: CommentItem = {
-      id: c.id,
-      authorHandle: profile?.handle ?? '@user',
-      authorName: profile?.display_name ?? 'Creator',
-      authorColor: profile?.avatar_color ?? '#2B3344',
-      text: c.text,
-      createdAt: formatRelativeTime(c.created_at),
-      likes: c.likes_count ?? 0,
-      likedByMe: false,
-    };
-    const existing = commentsByVideo.get(c.video_id) ?? [];
-    existing.push(item);
-    commentsByVideo.set(c.video_id, existing);
-  });
+export async function fetchCreatorByHandleOrId(
+  identifier: string
+): Promise<Creator | null> {
+  try {
+    const trimmed = identifier.trim();
+    if (!trimmed) return null;
+    const isHandle = trimmed.startsWith('@');
+    const normalizedHandle = isHandle ? trimmed.toLowerCase() : `@${trimmed.toLowerCase()}`;
 
-  const hydrated: VideoItem[] = rows
+    const { data: byHandle } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('handle', normalizedHandle)
+      .maybeSingle();
+    if (byHandle) return mapProfileRowToCreator(byHandle as ProfileRow);
+
+    const { data: byId } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', trimmed)
+      .maybeSingle();
+    if (byId) return mapProfileRowToCreator(byId as ProfileRow);
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function hydrateVideoRows(
+  rows: VideoRowWithRelations[],
+  commentsByVideo: Map<string, CommentItem[]>,
+  likedSet: Set<string>,
+  repostedSet: Set<string>,
+  currentUserId?: string
+): VideoItem[] {
+  return rows
     .filter((r) => Boolean(isSafeMediaUrl(r.video_url)))
     .map((r) => {
       const creator: Creator = r.profiles
@@ -275,21 +356,170 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
         categories: [r.category],
         audioTitle: r.audio_title || `Original Sound — ${creator.displayName}`,
         postedAt: formatRelativeTime(r.created_at),
+        createdAtIso: r.created_at,
         likes: r.likes_count ?? 0,
         commentsCount: Math.max(r.comments_count ?? 0, videoComments.length),
         bookmarks: r.bookmarks_count ?? 0,
         shares: r.shares_count ?? 0,
+        reposts: r.reposts_count ?? 0,
         likedByMe: likedSet.has(r.id),
         bookmarkedByMe: false,
+        repostedByMe: repostedSet.has(r.id),
         comments: videoComments,
         isUserUpload: currentUserId ? r.user_id === currentUserId : false,
         isRemote: true,
       };
     });
+}
 
-  return { videos: hydrated, schemaReady: true };
+export async function fetchRemoteVideos(currentUserId?: string): Promise<{
+  videos: VideoItem[];
+  schemaReady: boolean;
+}> {
+  try {
+    const { data: videoRows, error: videosErr } = await supabase
+      .from('videos')
+      .select('*, profiles (*)')
+      .order('likes_count', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (videosErr) {
+      const missingSchema =
+        videosErr.code === '42P01' || videosErr.code === 'PGRST205';
+      return { videos: [], schemaReady: !missingSchema };
+    }
+
+    const rows = (videoRows ?? []) as VideoRowWithRelations[];
+    if (rows.length === 0) {
+      return { videos: [], schemaReady: true };
+    }
+
+    const videoIds = rows.map((r) => r.id);
+
+    const { data: commentRows } = await supabase
+      .from('comments')
+      .select('*, profiles (*)')
+      .in('video_id', videoIds)
+      .order('created_at', { ascending: false });
+
+    let likedSet = new Set<string>();
+    let repostedSet = new Set<string>();
+    if (currentUserId) {
+      const [{ data: likeRows }, { data: repostRows }] = await Promise.all([
+        supabase
+          .from('likes')
+          .select('video_id')
+          .eq('user_id', currentUserId)
+          .in('video_id', videoIds),
+        supabase
+          .from('reposts')
+          .select('video_id')
+          .eq('user_id', currentUserId)
+          .in('video_id', videoIds),
+      ]);
+      likedSet = new Set(
+        (likeRows ?? []).map((l: { video_id: string }) => l.video_id)
+      );
+      repostedSet = new Set(
+        (repostRows ?? []).map((r: { video_id: string }) => r.video_id)
+      );
+    }
+
+    const commentsByVideo = new Map<string, CommentItem[]>();
+    ((commentRows ?? []) as CommentRowWithProfile[]).forEach((c) => {
+      const profile = c.profiles;
+      const item: CommentItem = {
+        id: c.id,
+        authorHandle: profile?.handle ?? '@user',
+        authorName: profile?.display_name ?? 'Creator',
+        authorColor: profile?.avatar_color ?? '#2B3344',
+        text: c.text,
+        createdAt: formatRelativeTime(c.created_at),
+        likes: c.likes_count ?? 0,
+        likedByMe: false,
+      };
+      const existing = commentsByVideo.get(c.video_id) ?? [];
+      existing.push(item);
+      commentsByVideo.set(c.video_id, existing);
+    });
+
+    const hydrated = hydrateVideoRows(
+      rows,
+      commentsByVideo,
+      likedSet,
+      repostedSet,
+      currentUserId
+    );
+    return { videos: hydrated, schemaReady: true };
   } catch {
     return { videos: [], schemaReady: false };
+  }
+}
+
+export async function fetchVideoById(
+  videoId: string,
+  currentUserId?: string
+): Promise<VideoItem | null> {
+  try {
+    const { data, error } = await supabase
+      .from('videos')
+      .select('*, profiles (*)')
+      .eq('id', videoId)
+      .maybeSingle();
+
+    if (error || !data) return null;
+
+    const { data: commentRows } = await supabase
+      .from('comments')
+      .select('*, profiles (*)')
+      .eq('video_id', videoId)
+      .order('created_at', { ascending: false });
+
+    const likedSet = new Set<string>();
+    const repostedSet = new Set<string>();
+    if (currentUserId) {
+      const [{ data: likeRow }, { data: repostRow }] = await Promise.all([
+        supabase
+          .from('likes')
+          .select('video_id')
+          .eq('user_id', currentUserId)
+          .eq('video_id', videoId)
+          .maybeSingle(),
+        supabase
+          .from('reposts')
+          .select('video_id')
+          .eq('user_id', currentUserId)
+          .eq('video_id', videoId)
+          .maybeSingle(),
+      ]);
+      if (likeRow) likedSet.add(videoId);
+      if (repostRow) repostedSet.add(videoId);
+    }
+
+    const commentsByVideo = new Map<string, CommentItem[]>();
+    const list = ((commentRows ?? []) as CommentRowWithProfile[]).map((c) => ({
+      id: c.id,
+      authorHandle: c.profiles?.handle ?? '@user',
+      authorName: c.profiles?.display_name ?? 'Creator',
+      authorColor: c.profiles?.avatar_color ?? '#2B3344',
+      text: c.text,
+      createdAt: formatRelativeTime(c.created_at),
+      likes: c.likes_count ?? 0,
+      likedByMe: false,
+    }));
+    commentsByVideo.set(videoId, list);
+
+    const hydrated = hydrateVideoRows(
+      [data as VideoRowWithRelations],
+      commentsByVideo,
+      likedSet,
+      repostedSet,
+      currentUserId
+    );
+    return hydrated[0] ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -319,8 +549,11 @@ export async function uploadVideoToSupabase(params: {
     };
   }
 
-  const ext = file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
-  const filePath = `${userId}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const ext =
+    file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
+  const filePath = `${userId}/${Date.now()}_${Math.random()
+    .toString(36)
+    .slice(2, 8)}.${ext}`;
 
   try {
     const { error: uploadErr } = await supabase.storage
@@ -376,12 +609,15 @@ export async function uploadVideoToSupabase(params: {
         categories: [row.category],
         audioTitle: row.audio_title,
         postedAt: 'Just now',
+        createdAtIso: row.created_at,
         likes: 0,
         commentsCount: 0,
         bookmarks: 0,
         shares: 0,
+        reposts: 0,
         likedByMe: false,
         bookmarkedByMe: false,
+        repostedByMe: false,
         comments: [],
         isUserUpload: true,
         isRemote: true,
@@ -419,6 +655,40 @@ export async function persistLikeToggle(
     }
   } catch {
     return { error: 'Network error while saving like.' };
+  }
+}
+
+export async function persistRepostToggle(
+  videoId: string,
+  userId: string,
+  shouldRepost: boolean
+): Promise<{ error: string | null }> {
+  try {
+    if (shouldRepost) {
+      const { error } = await supabase
+        .from('reposts')
+        .upsert(
+          { video_id: videoId, user_id: userId },
+          { onConflict: 'video_id,user_id', ignoreDuplicates: true }
+        );
+      return { error: error ? error.message : null };
+    } else {
+      const { error } = await supabase
+        .from('reposts')
+        .delete()
+        .match({ video_id: videoId, user_id: userId });
+      return { error: error ? error.message : null };
+    }
+  } catch {
+    return { error: 'Network error while saving repost.' };
+  }
+}
+
+export async function persistShareIncrement(videoId: string): Promise<void> {
+  try {
+    await supabase.rpc('increment_video_share', { target_video_id: videoId });
+  } catch {
+    // Non-fatal if RPC not installed yet
   }
 }
 
@@ -466,5 +736,233 @@ export async function persistComment(
       comment: null,
       error: 'Network error while posting comment.',
     };
+  }
+}
+
+export function makePairThreadKey(userA: string, userB: string): string {
+  return [userA, userB].sort().join('__');
+}
+
+export async function persistDirectMessage(params: {
+  senderId: string;
+  recipientId: string;
+  text: string;
+  sharedVideo?: SharedVideoPreview;
+}): Promise<DirectMessage | null> {
+  const { senderId, recipientId, text, sharedVideo } = params;
+  // Only persist to Supabase when both IDs look like real UUIDs
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!uuidRe.test(senderId) || !uuidRe.test(recipientId)) {
+    return null;
+  }
+
+  try {
+    const threadKey = makePairThreadKey(senderId, recipientId);
+    const { data, error } = await supabase
+      .from('direct_messages')
+      .insert({
+        thread_key: threadKey,
+        sender_id: senderId,
+        recipient_id: recipientId,
+        text,
+        shared_video: sharedVideo ?? null,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) return null;
+    const row = data as DirectMessageRow;
+    const d = new Date(row.created_at);
+    return {
+      id: row.id,
+      sender: 'me',
+      senderId: row.sender_id,
+      text: row.text,
+      time: `${String(d.getHours()).padStart(2, '0')}:${String(
+        d.getMinutes()
+      ).padStart(2, '0')}`,
+      sharedVideo: row.shared_video ?? undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchUserDirectMessages(userId: string): Promise<
+  Array<{
+    id: string;
+    threadKey: string;
+    senderId: string;
+    recipientId: string;
+    text: string;
+    sharedVideo?: SharedVideoPreview;
+    createdAt: string;
+  }>
+> {
+  try {
+    const { data, error } = await supabase
+      .from('direct_messages')
+      .select('*')
+      .or(`sender_id.eq.${userId},recipient_id.eq.${userId}`)
+      .order('created_at', { ascending: true })
+      .limit(200);
+    if (error || !data) return [];
+    return (data as DirectMessageRow[]).map((row) => ({
+      id: row.id,
+      threadKey: row.thread_key,
+      senderId: row.sender_id,
+      recipientId: row.recipient_id,
+      text: row.text,
+      sharedVideo: row.shared_video ?? undefined,
+      createdAt: row.created_at,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function fetchUserFollows(userId: string): Promise<string[]> {
+  if (!UUID_REGEX.test(userId)) return [];
+  try {
+    const { data, error } = await supabase
+      .from('follows')
+      .select('following_id')
+      .eq('follower_id', userId);
+    if (error || !data) return [];
+    return (data as Array<{ following_id: string }>).map((r) => r.following_id);
+  } catch {
+    return [];
+  }
+}
+
+export async function persistFollowToggle(
+  followerId: string,
+  followingId: string,
+  shouldFollow: boolean
+): Promise<{ error: string | null }> {
+  if (
+    !UUID_REGEX.test(followerId) ||
+    !UUID_REGEX.test(followingId) ||
+    followerId === followingId
+  ) {
+    return { error: null };
+  }
+
+  try {
+    if (shouldFollow) {
+      const { error } = await supabase
+        .from('follows')
+        .upsert(
+          { follower_id: followerId, following_id: followingId },
+          { onConflict: 'follower_id,following_id', ignoreDuplicates: true }
+        );
+      return { error: error ? error.message : null };
+    } else {
+      const { error } = await supabase
+        .from('follows')
+        .delete()
+        .match({ follower_id: followerId, following_id: followingId });
+      return { error: error ? error.message : null };
+    }
+  } catch {
+    return { error: 'Network error while updating follow status.' };
+  }
+}
+
+export function subscribeToSupabaseRealtime(callbacks: {
+  onVideoCountsUpdated?: (payload: {
+    id: string;
+    likes_count: number;
+    comments_count: number;
+    shares_count: number;
+    reposts_count?: number;
+  }) => void;
+  onCommentInserted?: (videoId: string, comment: CommentItem) => void;
+  onDirectMessageInserted?: (row: {
+    id: string;
+    threadKey: string;
+    senderId: string;
+    recipientId: string;
+    text: string;
+    sharedVideo?: SharedVideoPreview;
+    createdAt: string;
+  }) => void;
+}) {
+  try {
+    const channel = supabase
+      .channel('global-video-realtime')
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'videos' },
+        (payload) => {
+          const r = payload.new as {
+            id: string;
+            likes_count: number;
+            comments_count: number;
+            shares_count: number;
+            reposts_count?: number;
+          };
+          if (r?.id) {
+            callbacks.onVideoCountsUpdated?.(r);
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'comments' },
+        async (payload) => {
+          const row = payload.new as {
+            id: string;
+            video_id: string;
+            user_id: string;
+            text: string;
+            likes_count: number;
+            created_at: string;
+          };
+          if (!row?.id) return;
+          const { data: prof } = await supabase
+            .from('profiles')
+            .select('handle, display_name, avatar_color')
+            .eq('id', row.user_id)
+            .maybeSingle();
+          callbacks.onCommentInserted?.(row.video_id, {
+            id: row.id,
+            authorHandle: prof?.handle ?? '@creator',
+            authorName: prof?.display_name ?? 'Creator',
+            authorColor: prof?.avatar_color ?? '#2B3344',
+            text: row.text,
+            createdAt: 'Just now',
+            likes: row.likes_count ?? 0,
+            likedByMe: false,
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'direct_messages' },
+        (payload) => {
+          const row = payload.new as DirectMessageRow;
+          if (!row?.id) return;
+          callbacks.onDirectMessageInserted?.({
+            id: row.id,
+            threadKey: row.thread_key,
+            senderId: row.sender_id,
+            recipientId: row.recipient_id,
+            text: row.text,
+            sharedVideo: row.shared_video ?? undefined,
+            createdAt: row.created_at,
+          });
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel).catch(() => {});
+    };
+  } catch {
+    return () => {};
   }
 }

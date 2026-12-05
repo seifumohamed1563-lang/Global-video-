@@ -9,6 +9,7 @@ import {
   Pause,
   Play,
   Plus,
+  Repeat2,
   Share2,
   Volume2,
   VolumeX,
@@ -26,6 +27,7 @@ interface VideoCardProps {
   onToggleLike: (videoId: string) => void;
   onEnsureLike: (videoId: string) => void;
   onToggleBookmark: (videoId: string) => void;
+  onToggleRepost: (videoId: string) => void;
   onToggleFollow: (creatorId: string) => void;
   onOpenComments: (videoId: string) => void;
   onOpenShare: (video: VideoItem) => void;
@@ -57,6 +59,7 @@ export function VideoCard({
   onToggleLike,
   onEnsureLike,
   onToggleBookmark,
+  onToggleRepost,
   onToggleFollow,
   onOpenComments,
   onOpenShare,
@@ -491,6 +494,34 @@ export function VideoCard({
                 : 'text-white fill-white/10'
             }`}
           />
+        </ActionRailButton>
+
+        {/* Repost */}
+        <ActionRailButton
+          label={formatCompactCount(video.reposts)}
+          ariaLabel={video.repostedByMe ? 'Undo repost' : 'Repost video'}
+          pressed={Boolean(video.repostedByMe)}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleRepost(video.id);
+          }}
+        >
+          <motion.div
+            animate={
+              video.repostedByMe
+                ? { rotate: [0, -180, -360], scale: [1, 1.25, 1] }
+                : { rotate: 0, scale: 1 }
+            }
+            transition={{ type: 'spring', stiffness: 360, damping: 20 }}
+          >
+            <Repeat2
+              className={`w-6 h-6 transition-colors duration-150 ${
+                video.repostedByMe
+                  ? 'text-[#00F2EA] drop-shadow-[0_0_10px_rgba(0,242,234,0.65)]'
+                  : 'text-white'
+              }`}
+            />
+          </motion.div>
         </ActionRailButton>
 
         {/* Share */}
