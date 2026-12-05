@@ -6,7 +6,7 @@ export type CategoryTab =
   | 'Music'
   | 'Tech';
 
-export type BottomNavTab = 'home' | 'discover' | 'upload' | 'inbox' | 'profile';
+export type BottomNavTab = 'home' | 'discover' | 'live' | 'upload' | 'inbox' | 'profile';
 
 export interface Creator {
   id: string;
@@ -80,6 +80,10 @@ export interface DirectMessage {
   senderName?: string;
   text: string;
   time: string;
+  audioUrl?: string;
+  audioDurationSec?: number;
+  status?: 'sent' | 'read';
+  readAt?: string;
   sharedVideo?: SharedVideoPreview;
 }
 
@@ -116,5 +120,39 @@ export interface DirectThread {
   creatorColor: string;
   lastActive: string;
   unread: boolean;
+  unreadCount?: number;
+  isOnline?: boolean;
+  isTyping?: boolean;
   messages: DirectMessage[];
+}
+
+export interface LiveChatMessage {
+  id: string;
+  streamId: string;
+  authorId: string;
+  authorHandle: string;
+  authorName: string;
+  authorColor: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface LiveStreamRoom {
+  id: string;
+  hostId: string;
+  hostSocketId?: string;
+  hostHandle: string;
+  hostName: string;
+  hostColor: string;
+  title: string;
+  viewerCount: number;
+  likesCount: number;
+  startedAt: string;
+  status: 'live' | 'ended';
+}
+
+export interface LiveFloatingHeart {
+  id: string;
+  color: string;
+  xOffset: number;
 }

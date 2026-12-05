@@ -344,16 +344,23 @@ create trigger on_comment_changed
   after insert or delete on public.comments
   for each row execute function public.sync_video_comments_count();
 
--- 6. DIRECT MESSAGES TABLE (Real-Time Chat & Video Sharing)
+-- 6. DIRECT MESSAGES TABLE (Real-Time Chat, Voice Notes, Read Receipts & Video Sharing)
 create table if not exists public.direct_messages (
   id uuid primary key default gen_random_uuid(),
   thread_key text not null,
   sender_id uuid not null references public.profiles(id) on delete cascade,
   recipient_id uuid not null references public.profiles(id) on delete cascade,
   text text not null default '',
+  audio_url text,
+  audio_duration integer,
+  read_at timestamptz,
   shared_video jsonb,
   created_at timestamptz not null default now()
 );
+
+alter table public.direct_messages add column if not exists audio_url text;
+alter table public.direct_messages add column if not exists audio_duration integer;
+alter table public.direct_messages add column if not exists read_at timestamptz;
 
 create index if not exists direct_messages_thread_idx on public.direct_messages (thread_key, created_at asc);
 create index if not exists direct_messages_recipient_idx on public.direct_messages (recipient_id, created_at desc);
@@ -371,6 +378,13 @@ create policy "Users can send direct messages"
   on public.direct_messages for insert
   to authenticated
   with check (auth.uid() = sender_id);
+
+drop policy if exists "Recipients can mark messages read" on public.direct_messages;
+create policy "Recipients can mark messages read"
+  on public.direct_messages for update
+  to authenticated
+  using (auth.uid() = recipient_id)
+  with check (auth.uid() = recipient_id);
 
 -- 7. FOLLOWS TABLE
 create table if not exists public.follows (
@@ -717,6 +731,71 @@ create trigger on_dm_notify
   after insert on public.direct_messages
   for each row execute function public.notify_on_direct_message();
 
+-- 9. LIVE VIDEO STREAMS & LIVE COMMENTS (Real-Time Broadcasting)
+create table if not exists public.live_streams (
+  id uuid primary key default gen_random_uuid(),
+  host_id uuid not null references public.profiles(id) on delete cascade,
+  host_handle text not null default '@creator',
+  host_name text not null default 'Creator',
+  host_color text not null default '#2B3344',
+  title text not null check (char_length(trim(title)) > 0 and char_length(title) <= 120),
+  status text not null default 'live' check (status in ('live', 'ended')),
+  viewer_count integer not null default 1 check (viewer_count >= 0),
+  likes_count integer not null default 0 check (likes_count >= 0),
+  started_at timestamptz not null default now(),
+  ended_at timestamptz
+);
+
+create index if not exists live_streams_status_idx
+  on public.live_streams (status, started_at desc);
+
+alter table public.live_streams enable row level security;
+
+drop policy if exists "Live streams are publicly readable" on public.live_streams;
+create policy "Live streams are publicly readable"
+  on public.live_streams for select
+  using (true);
+
+drop policy if exists "Authenticated users can start live streams" on public.live_streams;
+create policy "Authenticated users can start live streams"
+  on public.live_streams for insert
+  to authenticated
+  with check (auth.uid() = host_id);
+
+drop policy if exists "Hosts can update or end live streams" on public.live_streams;
+create policy "Hosts can update or end live streams"
+  on public.live_streams for update
+  to authenticated
+  using (auth.uid() = host_id)
+  with check (auth.uid() = host_id);
+
+create table if not exists public.live_comments (
+  id uuid primary key default gen_random_uuid(),
+  stream_id uuid not null references public.live_streams(id) on delete cascade,
+  user_id uuid references public.profiles(id) on delete set null,
+  author_handle text not null default '@viewer',
+  author_name text not null default 'Viewer',
+  author_color text not null default '#2B3344',
+  text text not null check (char_length(trim(text)) > 0 and char_length(text) <= 300),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists live_comments_stream_idx
+  on public.live_comments (stream_id, created_at asc);
+
+alter table public.live_comments enable row level security;
+
+drop policy if exists "Live comments are publicly readable" on public.live_comments;
+create policy "Live comments are publicly readable"
+  on public.live_comments for select
+  using (true);
+
+drop policy if exists "Authenticated users can post live comments" on public.live_comments;
+create policy "Authenticated users can post live comments"
+  on public.live_comments for insert
+  to authenticated
+  with check (auth.uid() = user_id or user_id is null);
+
 -- Enable Supabase Realtime publications safely
 do $$
 begin
@@ -753,15 +832,25 @@ begin
   alter publication supabase_realtime add table public.notifications;
 exception when duplicate_object then null;
 end $$;
+do $$
+begin
+  alter publication supabase_realtime add table public.live_streams;
+exception when duplicate_object then null;
+end $$;
+do $$
+begin
+  alter publication supabase_realtime add table public.live_comments;
+exception when duplicate_object then null;
+end $$;
 
--- 9. STORAGE BUCKET FOR VIDEOS
+-- 10. STORAGE BUCKET FOR VIDEOS & VOICE NOTES
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (
   'videos',
   'videos',
   true,
   104857600,
-  array['video/mp4', 'video/webm', 'video/quicktime']
+  array['video/mp4', 'video/webm', 'video/quicktime', 'audio/webm', 'audio/mp4', 'audio/ogg', 'audio/mpeg']
 )
 on conflict (id) do update
 set public = excluded.public,

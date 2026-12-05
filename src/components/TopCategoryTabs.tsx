@@ -1,4 +1,4 @@
-import { RefreshCw, Search } from 'lucide-react';
+import { Radio, RefreshCw, Search } from 'lucide-react';
 import { CATEGORY_TABS } from '../data/seedVideos';
 import type { CategoryTab } from '../types';
 
@@ -7,6 +7,8 @@ interface TopCategoryTabsProps {
   onSelectCategory: (category: CategoryTab) => void;
   onRefreshTrending?: () => void;
   onOpenSearch: () => void;
+  onOpenLive?: () => void;
+  liveCount?: number;
   variant?: 'overlay' | 'desktop';
 }
 
@@ -15,6 +17,8 @@ export function TopCategoryTabs({
   onSelectCategory,
   onRefreshTrending,
   onOpenSearch,
+  onOpenLive,
+  liveCount = 0,
   variant = 'overlay',
 }: TopCategoryTabsProps) {
   const isOverlay = variant === 'overlay';
@@ -36,6 +40,23 @@ export function TopCategoryTabs({
         />
         <span>Global Video</span>
       </span>
+
+      {onOpenLive && (
+        <button
+          type="button"
+          onClick={onOpenLive}
+          aria-label="Open Live video streams"
+          className="h-7 px-2 rounded-md bg-[#FF0050] hover:bg-[#e60047] text-white text-[11px] font-extrabold tracking-wide flex items-center gap-1 shrink-0 whitespace-nowrap transition-colors shadow-sm"
+        >
+          <Radio className="w-3 h-3" />
+          <span>LIVE</span>
+          {liveCount > 0 && (
+            <span className="ml-0.5 text-[10px] tabular-nums opacity-95">
+              {liveCount}
+            </span>
+          )}
+        </button>
+      )}
 
       <nav
         aria-label="Feed categories"

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Check, Film, Loader2, Music2, Upload, X } from 'lucide-react';
+import { Check, Film, Loader2, Music2, Radio, Upload, X } from 'lucide-react';
 import { CATEGORY_TABS, CURRENT_USER } from '../data/seedVideos';
 import {
   uploadGuestVideoToServer,
@@ -38,6 +38,7 @@ interface UploadViewProps {
   authUserId: string | null;
   currentProfile: Creator | null;
   onPublishVideo: (video: VideoItem) => void;
+  onGoLive?: () => void;
   onCancel: () => void;
 }
 
@@ -45,6 +46,7 @@ export function UploadView({
   authUserId,
   currentProfile,
   onPublishVideo,
+  onGoLive,
   onCancel,
 }: UploadViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -183,6 +185,31 @@ export function UploadView({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {onGoLive && (
+          <div className="mt-4 p-3.5 rounded-2xl bg-[#11131C] border border-[#FF0050]/35 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-[#FF0050] text-white flex items-center justify-center shrink-0">
+                <Radio className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-sm font-display font-bold text-white truncate">
+                  Broadcast Real-Time Live Video
+                </div>
+                <div className="text-xs text-white/60 truncate">
+                  Stream from your camera with live chat and viewer counts
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onGoLive}
+              className="h-10 px-4 rounded-xl bg-[#FF0050] hover:bg-[#e60047] text-white text-xs font-bold shrink-0 whitespace-nowrap transition-colors"
+            >
+              Go LIVE
+            </button>
+          </div>
+        )}
 
         <form
           onSubmit={handleSubmit}

@@ -6,6 +6,8 @@ import type {
   Creator,
   DirectMessage,
   InboxNotification,
+  LiveChatMessage,
+  LiveStreamRoom,
   NotificationType,
   SharedVideoPreview,
   VideoItem,
@@ -66,6 +68,9 @@ interface DirectMessageRow {
   sender_id: string;
   recipient_id: string;
   text: string;
+  audio_url?: string | null;
+  audio_duration?: number | null;
+  read_at?: string | null;
   shared_video: SharedVideoPreview | null;
   created_at: string;
 }
@@ -854,16 +859,60 @@ export function makePairThreadKey(userA: string, userB: string): string {
   return [userA, userB].sort().join('__');
 }
 
+export async function uploadVoiceNote(
+  blob: Blob,
+  senderId: string
+): Promise<string | null> {
+  try {
+    const ext = blob.type.includes('mp4')
+      ? 'm4a'
+      : blob.type.includes('ogg')
+      ? 'ogg'
+      : 'webm';
+
+    if (UUID_REGEX.test(senderId)) {
+      const storagePath = `${senderId}/voice-${Date.now()}.${ext}`;
+      const { error } = await supabase.storage
+        .from('videos')
+        .upload(storagePath, blob, {
+          contentType: blob.type || 'audio/webm',
+          upsert: false,
+        });
+      if (!error) {
+        const { data } = supabase.storage
+          .from('videos')
+          .getPublicUrl(storagePath);
+        if (data?.publicUrl) return data.publicUrl;
+      }
+    }
+
+    const resp = await fetch('/api/media/voice', {
+      method: 'POST',
+      headers: {
+        'Content-Type': blob.type || 'audio/webm',
+        'x-file-ext': ext,
+      },
+      body: blob,
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { audioUrl?: string };
+    return json.audioUrl ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function persistDirectMessage(params: {
   senderId: string;
   recipientId: string;
   text: string;
+  audioUrl?: string;
+  audioDurationSec?: number;
   sharedVideo?: SharedVideoPreview;
 }): Promise<DirectMessage | null> {
-  const { senderId, recipientId, text, sharedVideo } = params;
-  // Only persist to Supabase when both IDs look like real UUIDs
-  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  if (!uuidRe.test(senderId) || !uuidRe.test(recipientId)) {
+  const { senderId, recipientId, text, audioUrl, audioDurationSec, sharedVideo } =
+    params;
+  if (!UUID_REGEX.test(senderId) || !UUID_REGEX.test(recipientId)) {
     return null;
   }
 
@@ -876,6 +925,8 @@ export async function persistDirectMessage(params: {
         sender_id: senderId,
         recipient_id: recipientId,
         text,
+        audio_url: audioUrl ?? null,
+        audio_duration: audioDurationSec ?? null,
         shared_video: sharedVideo ?? null,
       })
       .select('*')
@@ -892,10 +943,31 @@ export async function persistDirectMessage(params: {
       time: `${String(d.getHours()).padStart(2, '0')}:${String(
         d.getMinutes()
       ).padStart(2, '0')}`,
+      audioUrl: row.audio_url ?? undefined,
+      audioDurationSec: row.audio_duration ?? undefined,
+      status: row.read_at ? 'read' : 'sent',
+      readAt: row.read_at ?? undefined,
       sharedVideo: row.shared_video ?? undefined,
     };
   } catch {
     return null;
+  }
+}
+
+export async function markDirectMessagesReadInSupabase(
+  threadKey: string,
+  readerId: string
+): Promise<void> {
+  if (!UUID_REGEX.test(readerId)) return;
+  try {
+    await supabase
+      .from('direct_messages')
+      .update({ read_at: new Date().toISOString() })
+      .eq('thread_key', threadKey)
+      .eq('recipient_id', readerId)
+      .is('read_at', null);
+  } catch {
+    // Ignore if column/table isn't provisioned yet
   }
 }
 
@@ -906,6 +978,9 @@ export async function fetchUserDirectMessages(userId: string): Promise<
     senderId: string;
     recipientId: string;
     text: string;
+    audioUrl?: string;
+    audioDurationSec?: number;
+    readAt?: string;
     sharedVideo?: SharedVideoPreview;
     createdAt: string;
   }>
@@ -924,6 +999,9 @@ export async function fetchUserDirectMessages(userId: string): Promise<
       senderId: row.sender_id,
       recipientId: row.recipient_id,
       text: row.text,
+      audioUrl: row.audio_url ?? undefined,
+      audioDurationSec: row.audio_duration ?? undefined,
+      readAt: row.read_at ?? undefined,
       sharedVideo: row.shared_video ?? undefined,
       createdAt: row.created_at,
     }));
@@ -1155,8 +1233,16 @@ export function subscribeToSupabaseRealtime(callbacks: {
     senderId: string;
     recipientId: string;
     text: string;
+    audioUrl?: string;
+    audioDurationSec?: number;
+    readAt?: string;
     sharedVideo?: SharedVideoPreview;
     createdAt: string;
+  }) => void;
+  onDirectMessageUpdated?: (row: {
+    id: string;
+    threadKey: string;
+    readAt?: string;
   }) => void;
   onNotificationInserted?: (notification: InboxNotification) => void;
 }) {
@@ -1221,8 +1307,24 @@ export function subscribeToSupabaseRealtime(callbacks: {
             senderId: row.sender_id,
             recipientId: row.recipient_id,
             text: row.text,
+            audioUrl: row.audio_url ?? undefined,
+            audioDurationSec: row.audio_duration ?? undefined,
+            readAt: row.read_at ?? undefined,
             sharedVideo: row.shared_video ?? undefined,
             createdAt: row.created_at,
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'direct_messages' },
+        (payload) => {
+          const row = payload.new as DirectMessageRow;
+          if (!row?.id) return;
+          callbacks.onDirectMessageUpdated?.({
+            id: row.id,
+            threadKey: row.thread_key,
+            readAt: row.read_at ?? undefined,
           });
         }
       )
@@ -1248,5 +1350,269 @@ export function subscribeToSupabaseRealtime(callbacks: {
     };
   } catch {
     return () => {};
+  }
+}
+
+interface LiveStreamRow {
+  id: string;
+  host_id: string;
+  host_handle: string;
+  host_name: string;
+  host_color: string;
+  title: string;
+  status: 'live' | 'ended';
+  viewer_count: number;
+  likes_count: number;
+  started_at: string;
+}
+
+interface LiveCommentRow {
+  id: string;
+  stream_id: string;
+  user_id: string | null;
+  author_handle: string;
+  author_name: string;
+  author_color: string;
+  text: string;
+  created_at: string;
+}
+
+export async function createSupabaseLiveStream(params: {
+  id?: string;
+  hostId: string;
+  creator: Creator;
+  title: string;
+}): Promise<LiveStreamRoom | null> {
+  if (!UUID_REGEX.test(params.hostId)) return null;
+  try {
+    const { data, error } = await supabase
+      .from('live_streams')
+      .insert({
+        ...(params.id && UUID_REGEX.test(params.id) ? { id: params.id } : {}),
+        host_id: params.hostId,
+        host_handle: params.creator.handle,
+        host_name: params.creator.displayName,
+        host_color: params.creator.avatarColor,
+        title: params.title.trim(),
+        status: 'live',
+        viewer_count: 1,
+      })
+      .select('*')
+      .single();
+    if (error || !data) return null;
+    const row = data as LiveStreamRow;
+    return {
+      id: row.id,
+      hostId: row.host_id,
+      hostHandle: row.host_handle,
+      hostName: row.host_name,
+      hostColor: row.host_color,
+      title: row.title,
+      viewerCount: row.viewer_count,
+      likesCount: row.likes_count,
+      startedAt: row.started_at,
+      status: row.status,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function endSupabaseLiveStream(streamId: string): Promise<void> {
+  if (!UUID_REGEX.test(streamId)) return;
+  try {
+    await supabase
+      .from('live_streams')
+      .update({ status: 'ended', ended_at: new Date().toISOString() })
+      .eq('id', streamId);
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function fetchActiveSupabaseLiveStreams(): Promise<LiveStreamRoom[]> {
+  try {
+    const { data, error } = await supabase
+      .from('live_streams')
+      .select('*')
+      .eq('status', 'live')
+      .order('started_at', { ascending: false })
+      .limit(30);
+    if (error || !data) return [];
+    return (data as LiveStreamRow[]).map((row) => ({
+      id: row.id,
+      hostId: row.host_id,
+      hostHandle: row.host_handle,
+      hostName: row.host_name,
+      hostColor: row.host_color,
+      title: row.title,
+      viewerCount: Math.max(1, row.viewer_count),
+      likesCount: row.likes_count ?? 0,
+      startedAt: row.started_at,
+      status: row.status,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchLiveStreamComments(
+  streamId: string
+): Promise<LiveChatMessage[]> {
+  if (!UUID_REGEX.test(streamId)) return [];
+  try {
+    const { data, error } = await supabase
+      .from('live_comments')
+      .select('*')
+      .eq('stream_id', streamId)
+      .order('created_at', { ascending: true })
+      .limit(100);
+    if (error || !data) return [];
+    return (data as LiveCommentRow[]).map((row) => ({
+      id: row.id,
+      streamId: row.stream_id,
+      authorId: row.user_id ?? 'viewer',
+      authorHandle: row.author_handle,
+      authorName: row.author_name,
+      authorColor: row.author_color,
+      text: row.text,
+      createdAt: row.created_at,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function persistLiveStreamComment(params: {
+  streamId: string;
+  userId: string | null;
+  creator: Creator;
+  text: string;
+}): Promise<LiveChatMessage | null> {
+  if (!UUID_REGEX.test(params.streamId)) return null;
+  try {
+    const { data, error } = await supabase
+      .from('live_comments')
+      .insert({
+        stream_id: params.streamId,
+        user_id: params.userId && UUID_REGEX.test(params.userId) ? params.userId : null,
+        author_handle: params.creator.handle,
+        author_name: params.creator.displayName,
+        author_color: params.creator.avatarColor,
+        text: params.text.trim(),
+      })
+      .select('*')
+      .single();
+    if (error || !data) return null;
+    const row = data as LiveCommentRow;
+    return {
+      id: row.id,
+      streamId: row.stream_id,
+      authorId: row.user_id ?? params.creator.id,
+      authorHandle: row.author_handle,
+      authorName: row.author_name,
+      authorColor: row.author_color,
+      text: row.text,
+      createdAt: row.created_at,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeToLiveStreamRoom(
+  streamId: string,
+  callbacks: {
+    onComment?: (comment: LiveChatMessage) => void;
+    onHeart?: (color: string) => void;
+    onEnded?: () => void;
+    onViewerCount?: (count: number) => void;
+  }
+): { sendHeart: (color: string) => void; unsubscribe: () => void } {
+  try {
+    const channel = supabase.channel(`live-room:${streamId}`, {
+      config: { presence: { key: `viewer-${Math.random().toString(36).slice(2, 8)}` } },
+    });
+
+    if (UUID_REGEX.test(streamId)) {
+      channel.on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'live_comments',
+          filter: `stream_id=eq.${streamId}`,
+        },
+        (payload) => {
+          const row = payload.new as LiveCommentRow;
+          if (!row?.id) return;
+          callbacks.onComment?.({
+            id: row.id,
+            streamId: row.stream_id,
+            authorId: row.user_id ?? 'viewer',
+            authorHandle: row.author_handle,
+            authorName: row.author_name,
+            authorColor: row.author_color,
+            text: row.text,
+            createdAt: row.created_at,
+          });
+        }
+      );
+
+      channel.on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'live_streams',
+          filter: `id=eq.${streamId}`,
+        },
+        (payload) => {
+          const row = payload.new as LiveStreamRow;
+          if (row?.status === 'ended') {
+            callbacks.onEnded?.();
+          }
+        }
+      );
+    }
+
+    channel
+      .on('broadcast', { event: 'heart' }, (payload) => {
+        const color =
+          typeof payload.payload?.color === 'string'
+            ? payload.payload.color
+            : '#FF0050';
+        callbacks.onHeart?.(color);
+      })
+      .on('presence', { event: 'sync' }, () => {
+        const state = channel.presenceState();
+        const count = Object.keys(state).length;
+        if (count > 0) callbacks.onViewerCount?.(count);
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await channel.track({ joinedAt: Date.now() }).catch(() => {});
+        }
+      });
+
+    return {
+      sendHeart: (color: string) => {
+        channel
+          .send({
+            type: 'broadcast',
+            event: 'heart',
+            payload: { color },
+          })
+          .catch(() => {});
+      },
+      unsubscribe: () => {
+        supabase.removeChannel(channel).catch(() => {});
+      },
+    };
+  } catch {
+    return {
+      sendHeart: () => {},
+      unsubscribe: () => {},
+    };
   }
 }

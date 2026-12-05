@@ -10,6 +10,8 @@ import {
   Play,
   Plus,
   Share2,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { formatCompactCount } from '../data/seedVideos';
 import { updateGuestProfile } from '../services/guestSession';
@@ -24,6 +26,8 @@ interface ProfileViewProps {
   currentProfile: Creator | null;
   videos: VideoItem[];
   followedCreatorIds: string[];
+  soundMuted?: boolean;
+  onToggleSoundMuted?: () => void;
   onProfileUpdated: (creator: Creator) => void;
   onRequireAuth: (reason?: string) => void;
   onSignOut: () => void;
@@ -40,6 +44,8 @@ export function ProfileView({
   currentProfile,
   videos,
   followedCreatorIds,
+  soundMuted = false,
+  onToggleSoundMuted,
   onProfileUpdated,
   onRequireAuth,
   onSignOut,
@@ -126,6 +132,27 @@ export function ProfileView({
             Global Video
           </span>
           <div className="flex items-center gap-2">
+            {onToggleSoundMuted && (
+              <button
+                type="button"
+                onClick={onToggleSoundMuted}
+                aria-label={
+                  soundMuted
+                    ? 'Unmute notification chime'
+                    : 'Mute notification chime'
+                }
+                className="min-h-[36px] px-2.5 rounded-lg bg-[#12151D] border border-white/10 text-xs font-medium text-white/80 hover:text-white flex items-center gap-1.5"
+              >
+                {soundMuted ? (
+                  <VolumeX className="w-3.5 h-3.5 text-white/45" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5 text-[#00F2EA]" />
+                )}
+                <span className="hidden sm:inline">
+                  {soundMuted ? 'Sound Off' : 'Sound On'}
+                </span>
+              </button>
+            )}
             <PWAInstallButton compact />
             {currentProfile?.isRegistered ? (
               <button

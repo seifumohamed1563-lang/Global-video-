@@ -47,8 +47,14 @@ interface ChatMessagePayload {
   senderColor: string;
   text: string;
   time: string;
-  sharedVideo?: SharedVideoPayload;
+  audioUrl?: string;
+  audioDurationSec?: number;
+  status?: 'sent' | 'read';
+  readAt?: string;
+  sharedVideo?: SharedVideoPreviewPayload;
 }
+
+type SharedVideoPreviewPayload = SharedVideoPayload;
 
 interface ActorPayload {
   id: string;
@@ -73,7 +79,38 @@ interface NotificationPayload {
   posterUrl?: string;
 }
 
+interface LiveCommentPayload {
+  id: string;
+  streamId: string;
+  authorId: string;
+  authorHandle: string;
+  authorName: string;
+  authorColor: string;
+  text: string;
+  createdAt: string;
+}
+
+interface StoredLiveStream {
+  id: string;
+  hostId: string;
+  hostSocketId: string;
+  hostHandle: string;
+  hostName: string;
+  hostColor: string;
+  title: string;
+  startedAt: string;
+  viewerSocketIds: Set<string>;
+  likesCount: number;
+  comments: LiveCommentPayload[];
+}
+
 type InboundEvent =
+  | {
+      type: 'client:identify';
+      eventId: string;
+      userId: string;
+      handle?: string;
+    }
   | {
       type: 'video:like';
       eventId: string;
@@ -117,18 +154,102 @@ type InboundEvent =
       followingId: string;
     }
   | { type: 'video:publish'; eventId: string; video: Record<string, unknown> }
-  | { type: 'chat:send'; eventId: string; payload: ChatMessagePayload };
+  | { type: 'chat:send'; eventId: string; payload: ChatMessagePayload }
+  | {
+      type: 'chat:typing';
+      eventId: string;
+      threadId: string;
+      senderId: string;
+      senderHandle: string;
+      recipientId?: string;
+      isTyping: boolean;
+    }
+  | {
+      type: 'chat:read';
+      eventId: string;
+      threadId: string;
+      readerId: string;
+      recipientId?: string;
+      messageIds?: string[];
+    }
+  | {
+      type: 'live:start';
+      eventId: string;
+      streamId: string;
+      hostId: string;
+      hostHandle: string;
+      hostName: string;
+      hostColor: string;
+      title: string;
+    }
+  | {
+      type: 'live:stop';
+      eventId: string;
+      streamId: string;
+    }
+  | {
+      type: 'live:join';
+      eventId: string;
+      streamId: string;
+    }
+  | {
+      type: 'live:leave';
+      eventId: string;
+      streamId: string;
+    }
+  | {
+      type: 'live:rtc-signal';
+      eventId: string;
+      targetSocketId: string;
+      streamId: string;
+      signal: Record<string, unknown>;
+    }
+  | {
+      type: 'live:comment';
+      eventId: string;
+      streamId: string;
+      comment: LiveCommentPayload;
+    }
+  | {
+      type: 'live:heart';
+      eventId: string;
+      streamId: string;
+      color?: string;
+    };
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 const UPLOADS_DIR = path.join(os.tmpdir(), 'global-video-uploads');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
-// Server-authoritative state for live engagement, uploaded clips & real-time messaging
+// Server-authoritative state for live engagement, uploaded clips, presence, DM & live streaming
 const videoEngagement = new Map<string, StoredVideoEngagement>();
 const chatHistory = new Map<string, ChatMessagePayload[]>();
 const publishedVideos: Array<Record<string, unknown>> = [];
 const processedEventIds = new Set<string>();
+const socketsById = new Map<string, WebSocket>();
+const socketUserIds = new Map<string, string>();
+const liveRooms = new Map<string, StoredLiveStream>();
+
+function serializeLiveStreams() {
+  return Array.from(liveRooms.values()).map((room) => ({
+    id: room.id,
+    hostId: room.hostId,
+    hostSocketId: room.hostSocketId,
+    hostHandle: room.hostHandle,
+    hostName: room.hostName,
+    hostColor: room.hostColor,
+    title: room.title,
+    viewerCount: Math.max(1, room.viewerSocketIds.size + 1),
+    likesCount: room.likesCount,
+    startedAt: room.startedAt,
+    status: 'live' as const,
+  }));
+}
+
+function getOnlineUserIds(): string[] {
+  return Array.from(new Set(socketUserIds.values())).filter(Boolean);
+}
 
 function getOrCreateVideoStats(videoId: string): StoredVideoEngagement {
   let current = videoEngagement.get(videoId);
@@ -161,6 +282,13 @@ function broadcast(wss: WebSocketServer, message: unknown, exclude?: WebSocket) 
     if (client !== exclude && client.readyState === WebSocket.OPEN) {
       client.send(serialized);
     }
+  }
+}
+
+function sendToSocket(socketId: string, message: unknown) {
+  const target = socketsById.get(socketId);
+  if (target && target.readyState === WebSocket.OPEN) {
+    target.send(JSON.stringify(message));
   }
 }
 
@@ -197,14 +325,49 @@ async function startServer() {
     }
   );
 
+  app.post(
+    '/api/media/voice',
+    express.raw({
+      type: ['audio/*', 'application/octet-stream', 'video/webm'],
+      limit: '15mb',
+    }),
+    (req, res) => {
+      try {
+        const body = req.body as Buffer;
+        if (!Buffer.isBuffer(body) || body.length === 0) {
+          res.status(400).json({ error: 'Empty audio recording.' });
+          return;
+        }
+        const rawExt = String(req.headers['x-file-ext'] ?? 'webm')
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, '');
+        const allowedExts = new Set(['webm', 'mp4', 'm4a', 'ogg', 'mp3', 'wav']);
+        const ext = allowedExts.has(rawExt) ? rawExt : 'webm';
+        const safeName = `voice_${Date.now()}_${crypto.randomBytes(5).toString('hex')}.${ext}`;
+        const destPath = path.join(UPLOADS_DIR, safeName);
+        fs.writeFileSync(destPath, body);
+        res.json({ audioUrl: `/uploads/${safeName}` });
+      } catch {
+        res.status(500).json({ error: 'Failed to store voice message.' });
+      }
+    }
+  );
+
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, clients: wss.clients.size });
+    res.json({
+      ok: true,
+      clients: wss.clients.size,
+      liveStreams: liveRooms.size,
+    });
   });
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (socket) => {
+    const clientId = `sock_${crypto.randomBytes(6).toString('hex')}`;
+    socketsById.set(clientId, socket);
+
     // Initial authoritative snapshot sync
     const statsSnapshot: Record<string, StoredVideoEngagement> = {};
     videoEngagement.forEach((value, key) => {
@@ -214,15 +377,57 @@ async function startServer() {
     chatHistory.forEach((value, key) => {
       chatSnapshot[key] = value;
     });
+    const liveCommentSnapshot: Record<string, LiveCommentPayload[]> = {};
+    liveRooms.forEach((room, key) => {
+      liveCommentSnapshot[key] = room.comments;
+    });
 
     socket.send(
       JSON.stringify({
         type: 'state:init',
+        clientId,
         videoStats: statsSnapshot,
         chatHistory: chatSnapshot,
         publishedVideos,
+        onlineUserIds: getOnlineUserIds(),
+        liveStreams: serializeLiveStreams(),
+        liveComments: liveCommentSnapshot,
       })
     );
+
+    socket.on('close', () => {
+      socketsById.delete(clientId);
+      const hadUser = socketUserIds.delete(clientId);
+      if (hadUser) {
+        broadcast(wss, {
+          type: 'presence:update',
+          onlineUserIds: getOnlineUserIds(),
+        });
+      }
+
+      // Clean up any live stream hosted or joined by this socket
+      let streamsChanged = false;
+      for (const [streamId, room] of liveRooms.entries()) {
+        if (room.hostSocketId === clientId) {
+          liveRooms.delete(streamId);
+          streamsChanged = true;
+          broadcast(wss, { type: 'live:ended', streamId });
+        } else if (room.viewerSocketIds.delete(clientId)) {
+          broadcast(wss, {
+            type: 'live:stats',
+            streamId,
+            viewerCount: Math.max(1, room.viewerSocketIds.size + 1),
+            likesCount: room.likesCount,
+          });
+        }
+      }
+      if (streamsChanged) {
+        broadcast(wss, {
+          type: 'live:streams',
+          streams: serializeLiveStreams(),
+        });
+      }
+    });
 
     socket.on('message', (raw) => {
       let msg: InboundEvent | null = null;
@@ -265,7 +470,13 @@ async function startServer() {
         );
       };
 
-      if (msg.type === 'video:like' && typeof msg.videoId === 'string') {
+      if (msg.type === 'client:identify' && typeof msg.userId === 'string') {
+        socketUserIds.set(clientId, msg.userId);
+        broadcast(wss, {
+          type: 'presence:update',
+          onlineUserIds: getOnlineUserIds(),
+        });
+      } else if (msg.type === 'video:like' && typeof msg.videoId === 'string') {
         const delta = msg.delta >= 0 ? 1 : -1;
         const stats = getOrCreateVideoStats(msg.videoId);
         stats.likesDelta += delta;
@@ -384,7 +595,10 @@ async function startServer() {
           socket
         );
       } else if (msg.type === 'chat:send' && msg.payload && msg.payload.threadId) {
-        const payload = msg.payload;
+        const payload: ChatMessagePayload = {
+          ...msg.payload,
+          status: msg.payload.status ?? 'sent',
+        };
         const existing = chatHistory.get(payload.threadId) ?? [];
         if (!existing.some((m) => m.id === payload.id)) {
           chatHistory.set(payload.threadId, [...existing, payload].slice(-200));
@@ -411,11 +625,166 @@ async function startServer() {
               type: 'message',
               message: payload.sharedVideo
                 ? 'sent you a video'
+                : payload.audioUrl
+                ? 'sent you a voice message'
                 : `sent you a message: "${(payload.text || 'New message').slice(0, 70)}"`,
               threadId: payload.threadId,
             }
           );
         }
+      } else if (msg.type === 'chat:typing' && msg.threadId) {
+        broadcast(
+          wss,
+          {
+            type: 'chat:typing',
+            threadId: msg.threadId,
+            senderId: msg.senderId,
+            senderHandle: msg.senderHandle,
+            recipientId: msg.recipientId,
+            isTyping: Boolean(msg.isTyping),
+          },
+          socket
+        );
+      } else if (msg.type === 'chat:read' && msg.threadId && msg.readerId) {
+        const readAt = new Date().toISOString();
+        const existing = chatHistory.get(msg.threadId);
+        if (existing) {
+          chatHistory.set(
+            msg.threadId,
+            existing.map((m) =>
+              m.senderId !== msg.readerId
+                ? { ...m, status: 'read', readAt }
+                : m
+            )
+          );
+        }
+        broadcast(
+          wss,
+          {
+            type: 'chat:read',
+            eventId: msg.eventId,
+            threadId: msg.threadId,
+            readerId: msg.readerId,
+            recipientId: msg.recipientId,
+            messageIds: msg.messageIds ?? [],
+            readAt,
+          },
+          socket
+        );
+      } else if (
+        msg.type === 'live:start' &&
+        typeof msg.streamId === 'string' &&
+        typeof msg.title === 'string'
+      ) {
+        const room: StoredLiveStream = {
+          id: msg.streamId,
+          hostId: msg.hostId,
+          hostSocketId: clientId,
+          hostHandle: msg.hostHandle,
+          hostName: msg.hostName,
+          hostColor: msg.hostColor,
+          title: msg.title.slice(0, 120),
+          startedAt: new Date().toISOString(),
+          viewerSocketIds: new Set<string>(),
+          likesCount: 0,
+          comments: [],
+        };
+        liveRooms.set(room.id, room);
+        broadcast(wss, {
+          type: 'live:streams',
+          streams: serializeLiveStreams(),
+        });
+      } else if (msg.type === 'live:stop' && typeof msg.streamId === 'string') {
+        if (liveRooms.delete(msg.streamId)) {
+          broadcast(wss, { type: 'live:ended', streamId: msg.streamId });
+          broadcast(wss, {
+            type: 'live:streams',
+            streams: serializeLiveStreams(),
+          });
+        }
+      } else if (msg.type === 'live:join' && typeof msg.streamId === 'string') {
+        const room = liveRooms.get(msg.streamId);
+        if (room) {
+          if (room.hostSocketId !== clientId) {
+            room.viewerSocketIds.add(clientId);
+          }
+          const viewerCount = Math.max(1, room.viewerSocketIds.size + 1);
+          broadcast(wss, {
+            type: 'live:stats',
+            streamId: room.id,
+            viewerCount,
+            likesCount: room.likesCount,
+          });
+          if (room.hostSocketId !== clientId) {
+            sendToSocket(room.hostSocketId, {
+              type: 'live:viewer-joined',
+              streamId: room.id,
+              viewerSocketId: clientId,
+            });
+          }
+        }
+      } else if (msg.type === 'live:leave' && typeof msg.streamId === 'string') {
+        const room = liveRooms.get(msg.streamId);
+        if (room && room.viewerSocketIds.delete(clientId)) {
+          broadcast(wss, {
+            type: 'live:stats',
+            streamId: room.id,
+            viewerCount: Math.max(1, room.viewerSocketIds.size + 1),
+            likesCount: room.likesCount,
+          });
+        }
+      } else if (
+        msg.type === 'live:rtc-signal' &&
+        typeof msg.targetSocketId === 'string' &&
+        typeof msg.streamId === 'string' &&
+        msg.signal
+      ) {
+        sendToSocket(msg.targetSocketId, {
+          type: 'live:rtc-signal',
+          streamId: msg.streamId,
+          fromSocketId: clientId,
+          signal: msg.signal,
+        });
+      } else if (
+        msg.type === 'live:comment' &&
+        typeof msg.streamId === 'string' &&
+        msg.comment
+      ) {
+        const room = liveRooms.get(msg.streamId);
+        if (room && !room.comments.some((c) => c.id === msg.comment.id)) {
+          room.comments = [...room.comments, msg.comment].slice(-120);
+        }
+        broadcast(
+          wss,
+          {
+            type: 'live:comment',
+            eventId: msg.eventId,
+            streamId: msg.streamId,
+            comment: msg.comment,
+          },
+          socket
+        );
+      } else if (msg.type === 'live:heart' && typeof msg.streamId === 'string') {
+        const room = liveRooms.get(msg.streamId);
+        if (room) {
+          room.likesCount += 1;
+          broadcast(wss, {
+            type: 'live:stats',
+            streamId: room.id,
+            viewerCount: Math.max(1, room.viewerSocketIds.size + 1),
+            likesCount: room.likesCount,
+          });
+        }
+        broadcast(
+          wss,
+          {
+            type: 'live:heart',
+            eventId: msg.eventId,
+            streamId: msg.streamId,
+            color: msg.color || '#FF0050',
+          },
+          socket
+        );
       }
     });
   });

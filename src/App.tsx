@@ -7,7 +7,9 @@ import {
   Home,
   MessageSquare,
   Plus,
+  Radio,
   User,
+  X,
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
 import { BottomNav } from './components/BottomNav';
@@ -16,6 +18,7 @@ import { CreatorAvatar } from './components/CreatorAvatar';
 import { CreatorModal } from './components/CreatorModal';
 import { DiscoverView } from './components/DiscoverView';
 import { GLOBAL_LIVE_CHAT_THREAD_ID, InboxView } from './components/InboxView';
+import { LiveView } from './components/LiveView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProfileView } from './components/ProfileView';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -43,6 +46,11 @@ import {
   recordGuestVideoUpload,
 } from './services/guestSession';
 import {
+  isNotificationSoundMuted,
+  playNotificationChime,
+  setNotificationSoundMuted,
+} from './services/notificationSound';
+import {
   getBrowserPushStatus,
   requestBrowserPushPermission,
   triggerBrowserPushNotification,
@@ -63,6 +71,7 @@ import {
   fetchVideoById,
   linkGuestActivityToAccount,
   makePairThreadKey,
+  markDirectMessagesReadInSupabase,
   markNotificationsRead,
   persistComment,
   persistDirectMessage,
@@ -80,6 +89,8 @@ import type {
   DirectMessage,
   DirectThread,
   InboxNotification,
+  LiveChatMessage,
+  LiveStreamRoom,
   SharedVideoPreview,
   VideoItem,
 } from './types';
@@ -157,6 +168,20 @@ export default function App() {
   const [pushStatus, setPushStatus] = useState<BrowserPushStatus>(() =>
     getBrowserPushStatus()
   );
+  const [soundMuted, setSoundMuted] = useState<boolean>(() =>
+    isNotificationSoundMuted()
+  );
+  const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
+  const [typingByThread, setTypingByThread] = useState<Record<string, boolean>>(
+    {}
+  );
+  const [liveStreams, setLiveStreams] = useState<LiveStreamRoom[]>([]);
+  const [liveCommentsByStream, setLiveCommentsByStream] = useState<
+    Record<string, LiveChatMessage[]>
+  >({});
+  const [liveInitialMode, setLiveInitialMode] = useState<'watch' | 'broadcast'>(
+    'watch'
+  );
   const [liveBannerNotif, setLiveBannerNotif] =
     useState<InboxNotification | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -167,6 +192,7 @@ export default function App() {
   const handledDeepLinkRef = useRef<string | null>(null);
   const linkedAccountIdsRef = useRef<Set<string>>(new Set());
   const openNotificationRef = useRef<(n: InboxNotification) => void>(() => {});
+  const activeNavRef = useRef<BottomNavTab>('home');
   const activeIdentityRef = useRef<{
     id: string;
     handle: string;
@@ -180,13 +206,19 @@ export default function App() {
   });
 
   useEffect(() => {
+    activeNavRef.current = activeNav;
+  }, [activeNav]);
+
+  useEffect(() => {
     const active = userProfile ?? CURRENT_USER;
+    const identityId = authUser?.id ?? active.id;
     activeIdentityRef.current = {
-      id: authUser?.id ?? active.id,
+      id: identityId,
       handle: active.handle,
       name: active.fullName || active.displayName,
       color: active.avatarColor,
     };
+    realtimeClient.identifyUser(identityId, active.handle);
   }, [authUser?.id, userProfile]);
 
   const filteredFeedVideos = useMemo(() => {
@@ -199,7 +231,10 @@ export default function App() {
 
   const unreadInboxCount = useMemo(() => {
     const unreadNotifs = notifications.filter((n) => n.unread).length;
-    const unreadMsgs = threads.filter((t) => t.unread).length;
+    const unreadMsgs = threads.reduce(
+      (sum, t) => sum + (t.unreadCount ?? (t.unread ? 1 : 0)),
+      0
+    );
     return unreadNotifs + unreadMsgs;
   }, [notifications, threads]);
 
@@ -212,6 +247,20 @@ export default function App() {
       setToastMessage(null);
     }, 2200);
   }, []);
+
+  const handleToggleSoundMuted = useCallback(() => {
+    setSoundMuted((prev) => {
+      const next = !prev;
+      setNotificationSoundMuted(next);
+      showToast(
+        next ? 'Notification sound muted' : 'Notification sound enabled'
+      );
+      if (!next) {
+        playNotificationChime('activity');
+      }
+      return next;
+    });
+  }, [showToast]);
 
   useEffect(() => {
     return () => {
@@ -235,13 +284,14 @@ export default function App() {
     });
 
     if (added) {
+      playNotificationChime(item.type === 'message' ? 'message' : 'activity');
       setLiveBannerNotif(item);
       if (liveBannerTimerRef.current) {
         window.clearTimeout(liveBannerTimerRef.current);
       }
       liveBannerTimerRef.current = window.setTimeout(() => {
         setLiveBannerNotif(null);
-      }, 4500);
+      }, 5000);
 
       triggerBrowserPushNotification({
         title: `${item.actorName || item.actorHandle} · Global Video`,
@@ -253,7 +303,10 @@ export default function App() {
   }, []);
 
   const mergeIncomingChatMessage = useCallback(
-    (payload: ChatBroadcastPayload) => {
+    (
+      payload: ChatBroadcastPayload,
+      options?: { notifyBanner?: boolean }
+    ) => {
       const me = activeIdentityRef.current;
       const isFromMe =
         payload.senderId === me.id || payload.senderHandle === me.handle;
@@ -275,6 +328,10 @@ export default function App() {
         senderName: payload.senderName,
         text: payload.text,
         time: payload.time,
+        audioUrl: payload.audioUrl,
+        audioDurationSec: payload.audioDurationSec,
+        status: payload.status ?? (payload.readAt ? 'read' : 'sent'),
+        readAt: payload.readAt,
         sharedVideo: payload.sharedVideo,
       };
 
@@ -292,6 +349,9 @@ export default function App() {
               ...existing,
               lastActive: 'now',
               unread: !isFromMe,
+              unreadCount: !isFromMe
+                ? (existing.unreadCount ?? 0) + 1
+                : existing.unreadCount ?? 0,
               messages: [...existing.messages, nextMsg],
             };
             return [updated, ...prev.filter((_, i) => i !== idx)];
@@ -300,6 +360,7 @@ export default function App() {
             {
               ...DEFAULT_LIVE_CHAT_THREAD,
               unread: !isFromMe,
+              unreadCount: !isFromMe ? 1 : 0,
               messages: [nextMsg],
             },
             ...prev,
@@ -308,6 +369,7 @@ export default function App() {
         return;
       }
 
+      let wasAdded = false;
       setThreads((prev) => {
         const idx = prev.findIndex(
           (t) =>
@@ -320,14 +382,20 @@ export default function App() {
           if (existing.messages.some((m) => m.id === nextMsg.id)) {
             return prev;
           }
+          wasAdded = true;
+          const nextUnreadCount = !isFromMe
+            ? (existing.unreadCount ?? (existing.unread ? 1 : 0)) + 1
+            : existing.unreadCount ?? 0;
           const updated: DirectThread = {
             ...existing,
             lastActive: 'now',
-            unread: !isFromMe,
+            unread: !isFromMe || existing.unread,
+            unreadCount: nextUnreadCount,
             messages: [...existing.messages, nextMsg],
           };
           return [updated, ...prev.filter((_, i) => i !== idx)];
         }
+        wasAdded = true;
         const created: DirectThread = {
           id: payload.threadId,
           recipientId: partnerId,
@@ -336,10 +404,44 @@ export default function App() {
           creatorColor: partnerColor,
           lastActive: 'now',
           unread: !isFromMe,
+          unreadCount: !isFromMe ? 1 : 0,
           messages: [nextMsg],
         };
         return [created, ...prev];
       });
+
+      if (
+        options?.notifyBanner &&
+        wasAdded &&
+        !isFromMe &&
+        activeNavRef.current !== 'inbox'
+      ) {
+        const previewMsg = payload.sharedVideo
+          ? 'Sent you a video'
+          : payload.audioUrl
+          ? 'Sent you a voice message'
+          : payload.text || 'New message';
+        playNotificationChime('message');
+        const bannerNotif: InboxNotification = {
+          id: `dm-banner-${payload.id}`,
+          type: 'message',
+          actorId: payload.senderId,
+          actorHandle: payload.senderHandle,
+          actorName: payload.senderName,
+          actorColor: payload.senderColor,
+          message: previewMsg,
+          timestamp: 'Just now',
+          unread: true,
+          threadId: payload.threadId,
+        };
+        setLiveBannerNotif(bannerNotif);
+        if (liveBannerTimerRef.current) {
+          window.clearTimeout(liveBannerTimerRef.current);
+        }
+        liveBannerTimerRef.current = window.setTimeout(() => {
+          setLiveBannerNotif(null);
+        }, 5000);
+      }
     },
     []
   );
@@ -347,7 +449,17 @@ export default function App() {
   // Connect real-time WebSocket stream & Supabase Realtime stream
   useEffect(() => {
     realtimeClient.connect({
-      onInit: ({ videoStats, chatHistory, publishedVideos }) => {
+      onInit: ({
+        videoStats,
+        chatHistory,
+        publishedVideos,
+        onlineUserIds: onlineIds,
+        liveStreams: initialStreams,
+        liveComments: initialLiveComments,
+      }) => {
+        if (onlineIds) setOnlineUserIds(onlineIds);
+        if (initialStreams) setLiveStreams(initialStreams);
+        if (initialLiveComments) setLiveCommentsByStream(initialLiveComments);
         if (
           (publishedVideos && publishedVideos.length > 0) ||
           (videoStats && Object.keys(videoStats).length > 0)
@@ -437,7 +549,53 @@ export default function App() {
         );
       },
       onChatMessage: (payload) => {
-        mergeIncomingChatMessage(payload);
+        mergeIncomingChatMessage(payload, { notifyBanner: true });
+      },
+      onChatTyping: ({ threadId, senderId, isTyping }) => {
+        const me = activeIdentityRef.current;
+        if (senderId === me.id) return;
+        setTypingByThread((prev) => ({ ...prev, [threadId]: isTyping }));
+      },
+      onChatRead: ({ threadId, readerId, readAt }) => {
+        const me = activeIdentityRef.current;
+        if (readerId === me.id) return;
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === threadId
+              ? {
+                  ...t,
+                  messages: t.messages.map((m) =>
+                    m.sender === 'me'
+                      ? { ...m, status: 'read', readAt }
+                      : m
+                  ),
+                }
+              : t
+          )
+        );
+      },
+      onPresenceUpdate: (onlineIds) => {
+        setOnlineUserIds(onlineIds);
+      },
+      onLiveStreams: (streams) => {
+        setLiveStreams(streams);
+      },
+      onLiveStats: (streamId, viewerCount, likesCount) => {
+        setLiveStreams((prev) =>
+          prev.map((s) =>
+            s.id === streamId ? { ...s, viewerCount, likesCount } : s
+          )
+        );
+      },
+      onLiveEnded: (streamId) => {
+        setLiveStreams((prev) => prev.filter((s) => s.id !== streamId));
+      },
+      onLiveComment: (streamId, comment) => {
+        setLiveCommentsByStream((prev) => {
+          const list = prev[streamId] ?? [];
+          if (list.some((c) => c.id === comment.id)) return prev;
+          return { ...prev, [streamId]: [...list, comment] };
+        });
       },
       onNotification: (recipientId, notif) => {
         const me = activeIdentityRef.current;
@@ -488,30 +646,52 @@ export default function App() {
         ).padStart(2, '0')}`;
         const partnerId = row.senderId === me.id ? row.recipientId : row.senderId;
         const dirMatch = directoryCreators.find((c) => c.id === partnerId);
-        mergeIncomingChatMessage({
-          id: row.id,
-          threadId: row.threadKey,
-          recipientId: partnerId,
-          recipientHandle: dirMatch?.handle ?? '@creator',
-          recipientName: dirMatch?.displayName ?? 'Creator',
-          recipientColor: dirMatch?.avatarColor ?? '#2B3344',
-          senderId: row.senderId,
-          senderHandle:
-            row.senderId === me.id
-              ? me.handle
-              : dirMatch?.handle ?? '@creator',
-          senderName:
-            row.senderId === me.id
-              ? me.name
-              : dirMatch?.displayName ?? 'Creator',
-          senderColor:
-            row.senderId === me.id
-              ? me.color
-              : dirMatch?.avatarColor ?? '#2B3344',
-          text: row.text,
-          time,
-          sharedVideo: row.sharedVideo,
-        });
+        mergeIncomingChatMessage(
+          {
+            id: row.id,
+            threadId: row.threadKey,
+            recipientId: partnerId,
+            recipientHandle: dirMatch?.handle ?? '@creator',
+            recipientName: dirMatch?.displayName ?? 'Creator',
+            recipientColor: dirMatch?.avatarColor ?? '#2B3344',
+            senderId: row.senderId,
+            senderHandle:
+              row.senderId === me.id
+                ? me.handle
+                : dirMatch?.handle ?? '@creator',
+            senderName:
+              row.senderId === me.id
+                ? me.name
+                : dirMatch?.displayName ?? 'Creator',
+            senderColor:
+              row.senderId === me.id
+                ? me.color
+                : dirMatch?.avatarColor ?? '#2B3344',
+            text: row.text,
+            time,
+            audioUrl: row.audioUrl,
+            audioDurationSec: row.audioDurationSec,
+            status: row.readAt ? 'read' : 'sent',
+            readAt: row.readAt,
+            sharedVideo: row.sharedVideo,
+          },
+          { notifyBanner: true }
+        );
+      },
+      onDirectMessageUpdated: ({ id, threadKey, readAt }) => {
+        if (!readAt) return;
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === threadKey
+              ? {
+                  ...t,
+                  messages: t.messages.map((m) =>
+                    m.id === id ? { ...m, status: 'read', readAt } : m
+                  ),
+                }
+              : t
+          )
+        );
       },
       onNotificationInserted: (notif) => {
         const me = activeIdentityRef.current;
@@ -656,6 +836,10 @@ export default function App() {
               time: `${String(d.getHours()).padStart(2, '0')}:${String(
                 d.getMinutes()
               ).padStart(2, '0')}`,
+              audioUrl: row.audioUrl,
+              audioDurationSec: row.audioDurationSec,
+              status: row.readAt ? 'read' : 'sent',
+              readAt: row.readAt,
               sharedVideo: row.sharedVideo,
             });
           });
@@ -1329,12 +1513,68 @@ export default function App() {
 
   const handleMarkAllRead = () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
-    setThreads((prev) => prev.map((t) => ({ ...t, unread: false })));
+    setThreads((prev) =>
+      prev.map((t) => ({ ...t, unread: false, unreadCount: 0 }))
+    );
     if (authUser) {
       markNotificationsRead(authUser.id);
     }
     showToast('Notifications & inbox marked as read');
   };
+
+  const handleMarkThreadRead = useCallback(
+    (threadId: string) => {
+      const me = activeIdentityRef.current;
+      let targetRecipientId: string | undefined;
+      let readMessageIds: string[] = [];
+
+      setThreads((prev) =>
+        prev.map((t) => {
+          if (t.id !== threadId) return t;
+          targetRecipientId = t.recipientId;
+          readMessageIds = t.messages
+            .filter((m) => m.sender === 'them')
+            .map((m) => m.id);
+          return {
+            ...t,
+            unread: false,
+            unreadCount: 0,
+            messages: t.messages.map((m) =>
+              m.sender === 'them' ? { ...m, status: 'read' } : m
+            ),
+          };
+        })
+      );
+
+      if (threadId !== GLOBAL_LIVE_CHAT_THREAD_ID) {
+        realtimeClient.emitChatRead({
+          threadId,
+          readerId: me.id,
+          recipientId: targetRecipientId,
+          messageIds: readMessageIds,
+        });
+        if (authUser) {
+          markDirectMessagesReadInSupabase(threadId, authUser.id);
+        }
+      }
+    },
+    [authUser]
+  );
+
+  const handleTypingChange = useCallback(
+    (threadId: string, isTyping: boolean) => {
+      const me = activeIdentityRef.current;
+      const target = threads.find((t) => t.id === threadId);
+      realtimeClient.emitChatTyping({
+        threadId,
+        senderId: me.id,
+        senderHandle: me.handle,
+        recipientId: target?.recipientId,
+        isTyping,
+      });
+    },
+    [threads]
+  );
 
   const handleRequestPushAlerts = async () => {
     const next = await requestBrowserPushPermission();
@@ -1432,7 +1672,11 @@ export default function App() {
     openNotificationRef.current = handleOpenNotification;
   }, [handleOpenNotification]);
 
-  const handleSendMessage = (threadId: string, text: string) => {
+  const handleSendMessage = (
+    threadId: string,
+    text: string,
+    options?: { audioUrl?: string; audioDurationSec?: number }
+  ) => {
     const me = activeIdentityRef.current;
     const targetThread = threads.find((t) => t.id === threadId);
     if (!targetThread) return;
@@ -1455,6 +1699,9 @@ export default function App() {
       senderColor: me.color,
       text,
       time: timeStr,
+      audioUrl: options?.audioUrl,
+      audioDurationSec: options?.audioDurationSec,
+      status: 'sent',
     };
 
     mergeIncomingChatMessage(payload);
@@ -1469,6 +1716,8 @@ export default function App() {
         senderId: authUser.id,
         recipientId: targetThread.recipientId,
         text,
+        audioUrl: options?.audioUrl,
+        audioDurationSec: options?.audioDurationSec,
       });
     }
   };
@@ -1517,6 +1766,16 @@ export default function App() {
               label="Discover"
               active={activeNav === 'discover'}
               onClick={() => setActiveNav('discover')}
+            />
+            <DesktopNavItem
+              icon={<Radio className="w-5 h-5" />}
+              label="Live"
+              active={activeNav === 'live'}
+              badgeCount={liveStreams.length}
+              onClick={() => {
+                setLiveInitialMode('watch');
+                setActiveNav('live');
+              }}
             />
             <DesktopNavItem
               icon={<Plus className="w-5 h-5" />}
@@ -1640,6 +1899,11 @@ export default function App() {
                   activeCategory={activeCategory}
                   onSelectCategory={handleSelectCategory}
                   onRefreshTrending={handleRefreshTrending}
+                  onOpenLive={() => {
+                    setLiveInitialMode('watch');
+                    setActiveNav('live');
+                  }}
+                  liveCount={liveStreams.length}
                   onOpenSearch={() => {
                     setDiscoverInitialQuery('');
                     setActiveNav('discover');
@@ -1654,6 +1918,11 @@ export default function App() {
                   activeCategory={activeCategory}
                   onSelectCategory={handleSelectCategory}
                   onRefreshTrending={handleRefreshTrending}
+                  onOpenLive={() => {
+                    setLiveInitialMode('watch');
+                    setActiveNav('live');
+                  }}
+                  liveCount={liveStreams.length}
                   onOpenSearch={() => {
                     setDiscoverInitialQuery('');
                     setActiveNav('discover');
@@ -1763,25 +2032,49 @@ export default function App() {
           />
         )}
 
+        {activeNav === 'live' && (
+          <LiveView
+            authUserId={authUser?.id ?? null}
+            currentProfile={userProfile ?? getOrCreateGuestProfile()}
+            liveStreams={liveStreams}
+            initialCommentsByStream={liveCommentsByStream}
+            initialMode={liveInitialMode}
+            onLiveStreamsChange={setLiveStreams}
+            onShowToast={showToast}
+            onClose={() => setActiveNav('home')}
+          />
+        )}
+
         {activeNav === 'upload' && (
           <UploadView
             authUserId={authUser?.id ?? null}
             currentProfile={userProfile}
             onPublishVideo={handlePublishVideo}
+            onGoLive={() => {
+              setLiveInitialMode('broadcast');
+              setActiveNav('live');
+            }}
             onCancel={() => setActiveNav('home')}
           />
         )}
 
         {activeNav === 'inbox' && (
           <InboxView
+            currentUserId={authUser?.id ?? userProfile?.id ?? CURRENT_USER.id}
             notifications={notifications}
             threads={threads}
             contacts={directoryCreators}
+            onlineUserIds={onlineUserIds}
+            typingByThread={typingByThread}
             initialThreadId={inboxOpenThreadId}
             pushStatus={pushStatus}
+            soundMuted={soundMuted}
+            onToggleSoundMuted={handleToggleSoundMuted}
             onRequestPushPermission={handleRequestPushAlerts}
             onClearInitialThread={() => setInboxOpenThreadId(null)}
             onMarkAllRead={handleMarkAllRead}
+            onMarkThreadRead={handleMarkThreadRead}
+            onTypingChange={handleTypingChange}
             onOpenNotification={handleOpenNotification}
             onSelectVideo={handleJumpToVideo}
             onSendMessage={handleSendMessage}
@@ -1796,6 +2089,8 @@ export default function App() {
             currentProfile={userProfile}
             videos={videos}
             followedCreatorIds={followedCreatorIds}
+            soundMuted={soundMuted}
+            onToggleSoundMuted={handleToggleSoundMuted}
             onProfileUpdated={(updated) => {
               setUserProfile(updated);
               setVideos((prev) =>
@@ -1819,9 +2114,11 @@ export default function App() {
         activeTab={activeNav}
         onSelectTab={(tab) => {
           if (tab === 'discover') setDiscoverInitialQuery('');
+          if (tab === 'live') setLiveInitialMode('watch');
           setActiveNav(tab);
         }}
         unreadInboxCount={unreadInboxCount}
+        liveCount={liveStreams.length}
       />
 
       {/* Mobile & Tablet Comments Bottom Sheet */}
@@ -1909,31 +2206,46 @@ export default function App() {
       {/* Offline Status Indicator */}
       <OfflineIndicator />
 
-      {/* Live Interactive Notification Banner */}
+      {/* Live Interactive Notification Pop-up Banner */}
       {liveBannerNotif && (
-        <button
-          type="button"
-          onClick={() => handleOpenNotification(liveBannerNotif)}
-          className="fixed top-14 lg:top-4 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,360px)] p-3 rounded-2xl bg-[#11131A]/95 backdrop-blur-xl border border-white/15 shadow-2xl flex items-center gap-3 text-left hover:bg-[#171A24] transition-colors"
-        >
-          <CreatorAvatar
-            name={liveBannerNotif.actorName}
-            handle={liveBannerNotif.actorHandle}
-            color={liveBannerNotif.actorColor}
-            size="sm"
-          />
-          <div className="flex-1 min-w-0">
-            <div className="text-xs font-semibold text-white truncate">
-              {liveBannerNotif.actorName || liveBannerNotif.actorHandle}
+        <div className="fixed top-14 lg:top-4 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,380px)] rounded-2xl bg-[#10131C]/95 backdrop-blur-xl border border-[#00F2EA]/35 shadow-[0_14px_40px_rgba(0,0,0,0.75)] flex items-center gap-2 pr-2 transition-all">
+          <button
+            type="button"
+            onClick={() => handleOpenNotification(liveBannerNotif)}
+            className="flex-1 min-w-0 p-3 flex items-center gap-3 text-left hover:bg-white/[0.03] rounded-l-2xl transition-colors"
+          >
+            <CreatorAvatar
+              name={liveBannerNotif.actorName}
+              handle={liveBannerNotif.actorHandle}
+              color={liveBannerNotif.actorColor}
+              size="sm"
+            />
+            <div className="flex-1 min-w-0">
+              <div className="text-xs font-bold text-white truncate flex items-center gap-1.5">
+                <span className="truncate">
+                  {liveBannerNotif.actorName || liveBannerNotif.actorHandle}
+                </span>
+                <span className="text-[10px] font-semibold text-[#00F2EA] shrink-0">
+                  {liveBannerNotif.type === 'message' ? 'Message' : 'Activity'}
+                </span>
+              </div>
+              <div className="text-[11.5px] text-white/80 truncate mt-0.5">
+                {liveBannerNotif.message}
+              </div>
             </div>
-            <div className="text-[11px] text-white/75 truncate">
-              {liveBannerNotif.message}
-            </div>
-          </div>
-          <span className="text-[11px] font-semibold text-[#00F2EA] shrink-0">
-            Open
-          </span>
-        </button>
+            <span className="text-[11px] font-bold text-[#FF0050] shrink-0 whitespace-nowrap">
+              {liveBannerNotif.type === 'message' ? 'Reply' : 'Open'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLiveBannerNotif(null)}
+            aria-label="Dismiss notification banner"
+            className="w-8 h-8 rounded-full text-white/45 hover:text-white hover:bg-white/10 flex items-center justify-center shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       )}
 
       {/* Ephemeral Toast Notification */}
