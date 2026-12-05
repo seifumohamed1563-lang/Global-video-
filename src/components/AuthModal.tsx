@@ -50,6 +50,26 @@ function normalizeE164Phone(dialCode: string, localNumber: string): string {
   return `${cleanDial.startsWith('+') ? cleanDial : `+${cleanDial}`}${digits}`;
 }
 
+function formatReadableAuthError(raw: string): string {
+  const msg = raw.trim();
+  if (/invalid login credentials/i.test(msg)) {
+    return 'Incorrect email or password. Please double-check and try again.';
+  }
+  if (/user already registered|already exists/i.test(msg)) {
+    return 'An account with this email already exists. Please log in instead.';
+  }
+  if (/token has expired|otp.*expired|invalid.*token/i.test(msg)) {
+    return 'That 6-digit code is invalid or expired. Check your email or tap Resend Code.';
+  }
+  if (/rate limit|too many requests|for security purposes/i.test(msg)) {
+    return 'Too many attempts right now. Please wait a moment and try again.';
+  }
+  if (/signups not allowed/i.test(msg)) {
+    return 'No account found for this email. Switch to Sign up to create your account.';
+  }
+  return msg || 'Something went wrong. Please try again.';
+}
+
 export function AuthModal({
   open,
   initialMode = 'login',
@@ -146,7 +166,7 @@ export function AuthModal({
       });
 
       if (error) {
-        setErrorMsg(error.message);
+        setErrorMsg(formatReadableAuthError(error.message));
         return;
       }
 
@@ -190,19 +210,13 @@ export function AuthModal({
             },
           });
           if (error) {
-            if (/signups not allowed/i.test(error.message)) {
-              setErrorMsg(
-                'No account found for this email. Switch to Sign up to create your account.'
-              );
-            } else {
-              setErrorMsg(error.message);
-            }
+            setErrorMsg(formatReadableAuthError(error.message));
             return;
           }
           setPendingEmail(trimmedEmail);
           setOtpFlow('login');
           setOtpDigits(Array(OTP_LENGTH).fill(''));
-          setResendCooldown(RESEND_COOLDOWN_SEC);
+          setResendCooldown(0);
           setInfoMsg('Check your email for your 6-digit login code.');
           setStep('otp');
           return;
@@ -219,7 +233,22 @@ export function AuthModal({
           password,
         });
         if (error) {
-          setErrorMsg(error.message);
+          if (/email not confirmed/i.test(error.message)) {
+            await supabase.auth.resend({
+              type: 'signup',
+              email: trimmedEmail,
+            });
+            setPendingEmail(trimmedEmail);
+            setOtpFlow('signup');
+            setOtpDigits(Array(OTP_LENGTH).fill(''));
+            setResendCooldown(0);
+            setInfoMsg(
+              'Your email is not verified yet. We sent a fresh 6-digit code to your email.'
+            );
+            setStep('otp');
+            return;
+          }
+          setErrorMsg(formatReadableAuthError(error.message));
           return;
         }
         if (data.user) {
@@ -235,41 +264,30 @@ export function AuthModal({
       return;
     }
 
-    // Sign Up validation — all required profile & auth fields
-    const trimmedName = fullName.trim();
-    if (trimmedName.length < 2) {
-      setErrorMsg('Please enter your full name.');
-      return;
-    }
-    if (!country) {
-      setErrorMsg('Please select your country.');
-      return;
-    }
-    if (!gender) {
-      setErrorMsg('Please select your gender.');
-      return;
-    }
-    if (!dateOfBirth) {
-      setErrorMsg('Please enter your date of birth.');
-      return;
-    }
-    if (dateOfBirth > maxBirthday) {
-      setErrorMsg('You must be at least 13 years old to register.');
-      return;
-    }
-    const e164Phone = normalizeE164Phone(dialCode, phoneInput);
-    if (!/^\+\d{7,15}$/.test(e164Phone)) {
-      setErrorMsg('Please enter a valid international mobile phone number.');
-      return;
-    }
+    // Sign Up validation: email + password are required; profile details are optional unless filled
     if (password.length < 6) {
       setErrorMsg('Password must be at least 6 characters.');
       return;
     }
 
-    const baseSlug = trimmedName
-      .toLowerCase()
-      .replace(/[^a-z0-9._]/g, '');
+    const trimmedName = fullName.trim();
+    const displayName = trimmedName || trimmedEmail.split('@')[0] || 'Creator';
+
+    if (dateOfBirth && dateOfBirth > maxBirthday) {
+      setErrorMsg('You must be at least 13 years old to register.');
+      return;
+    }
+
+    let e164Phone = '';
+    if (phoneInput.trim()) {
+      e164Phone = normalizeE164Phone(dialCode, phoneInput);
+      if (!/^\+\d{7,15}$/.test(e164Phone)) {
+        setErrorMsg('Please enter a valid international mobile phone number.');
+        return;
+      }
+    }
+
+    const baseSlug = displayName.toLowerCase().replace(/[^a-z0-9._]/g, '');
     const autoHandle = `@${baseSlug || `user${Date.now().toString().slice(-4)}`}`;
 
     setLoading(true);
@@ -279,19 +297,19 @@ export function AuthModal({
         password,
         options: {
           data: {
-            full_name: trimmedName,
-            display_name: trimmedName,
+            full_name: trimmedName || displayName,
+            display_name: displayName,
             handle: autoHandle,
-            country,
-            gender,
-            date_of_birth: dateOfBirth,
+            country: country || '',
+            gender: gender || '',
+            date_of_birth: dateOfBirth || '',
             phone: e164Phone,
           },
         },
       });
 
       if (error) {
-        setErrorMsg(error.message);
+        setErrorMsg(formatReadableAuthError(error.message));
         return;
       }
 
@@ -318,7 +336,8 @@ export function AuthModal({
         setPendingEmail(trimmedEmail);
         setOtpFlow('signup');
         setOtpDigits(Array(OTP_LENGTH).fill(''));
-        setResendCooldown(RESEND_COOLDOWN_SEC);
+        setResendCooldown(0);
+        setInfoMsg('We sent a 6-digit verification code to your email.');
         setStep('otp');
       }
     } catch {
@@ -430,7 +449,7 @@ export function AuthModal({
               },
             });
       if (error) {
-        setErrorMsg(error.message);
+        setErrorMsg(formatReadableAuthError(error.message));
         return;
       }
       setInfoMsg('A new 6-digit verification code has been sent to your email.');
@@ -494,9 +513,7 @@ export function AuthModal({
             )}
             <h2 className="text-lg font-display font-bold tracking-tight">
               {step === 'otp'
-                ? otpFlow === 'signup'
-                  ? 'Verify your email'
-                  : 'Enter login code'
+                ? 'Verify 6-Digit Code'
                 : mode === 'login'
                 ? 'Log in to Global Video'
                 : 'Create your account'}
@@ -680,21 +697,73 @@ export function AuthModal({
                 </div>
               )}
 
+              <div>
+                <label
+                  htmlFor="auth-email"
+                  className="block text-xs font-medium text-white/75 mb-1"
+                >
+                  Email Address <span className="text-[#FF0050]">*</span>
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="auth-email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA]"
+                  />
+                </div>
+              </div>
+
+              {(mode === 'signup' || loginMethod === 'password') && (
+                <div>
+                  <label
+                    htmlFor="auth-password"
+                    className="block text-xs font-medium text-white/75 mb-1"
+                  >
+                    Password <span className="text-[#FF0050]">*</span>
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="auth-password"
+                      type="password"
+                      required
+                      minLength={6}
+                      autoComplete={
+                        mode === 'login' ? 'current-password' : 'new-password'
+                      }
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="At least 6 characters"
+                      className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA]"
+                    />
+                  </div>
+                </div>
+              )}
+
               {mode === 'signup' && (
-                <>
+                <div className="pt-2 border-t border-white/10 space-y-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-white/45">
+                    Profile Details (optional)
+                  </p>
+
                   <div>
                     <label
                       htmlFor="auth-full-name"
                       className="block text-xs font-medium text-white/75 mb-1"
                     >
-                      Full Name <span className="text-[#FF0050]">*</span>
+                      Full Name
                     </label>
                     <div className="relative">
                       <UserIcon className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         id="auth-full-name"
                         type="text"
-                        required
                         value={fullName}
                         onChange={(e) => setFullName(e.target.value)}
                         placeholder="Abebe Bikila"
@@ -705,87 +774,10 @@ export function AuthModal({
 
                   <div>
                     <label
-                      htmlFor="auth-country"
-                      className="block text-xs font-medium text-white/75 mb-1"
-                    >
-                      Country <span className="text-[#FF0050]">*</span>
-                    </label>
-                    <div className="relative">
-                      <Globe className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <select
-                        id="auth-country"
-                        required
-                        value={country}
-                        onChange={(e) => handleCountryChange(e.target.value)}
-                        className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white focus:outline-none focus:border-[#00F2EA]"
-                      >
-                        <option value="" disabled>
-                          Select your country
-                        </option>
-                        {ALL_COUNTRIES.map((c) => (
-                          <option key={c.code} value={c.name} className="bg-[#0D0F14] text-white">
-                            {c.flag} {c.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label
-                        htmlFor="auth-gender"
-                        className="block text-xs font-medium text-white/75 mb-1"
-                      >
-                        Gender <span className="text-[#FF0050]">*</span>
-                      </label>
-                      <select
-                        id="auth-gender"
-                        required
-                        value={gender}
-                        onChange={(e) => setGender(e.target.value)}
-                        className="w-full h-11 px-3 rounded-xl bg-black border border-white/15 text-sm text-white focus:outline-none focus:border-[#00F2EA]"
-                      >
-                        <option value="" disabled>
-                          Select gender
-                        </option>
-                        {GENDER_OPTIONS.map((g) => (
-                          <option key={g} value={g} className="bg-[#0D0F14] text-white">
-                            {g}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="auth-dob"
-                        className="block text-xs font-medium text-white/75 mb-1"
-                      >
-                        Birthday <span className="text-[#FF0050]">*</span>
-                      </label>
-                      <div className="relative">
-                        <Calendar className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                        <input
-                          id="auth-dob"
-                          type="date"
-                          required
-                          max={maxBirthday}
-                          min="1920-01-01"
-                          value={dateOfBirth}
-                          onChange={(e) => setDateOfBirth(e.target.value)}
-                          className="w-full h-11 pl-9 pr-2 rounded-xl bg-black border border-white/15 text-sm text-white focus:outline-none focus:border-[#00F2EA] [color-scheme:dark]"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label
                       htmlFor="auth-phone"
                       className="block text-xs font-medium text-white/75 mb-1"
                     >
-                      Mobile Phone Number <span className="text-[#FF0050]">*</span>
+                      Mobile Phone Number
                     </label>
                     <div className="flex gap-2">
                       <select
@@ -825,7 +817,6 @@ export function AuthModal({
                         <input
                           id="auth-phone"
                           type="tel"
-                          required
                           autoComplete="tel-national"
                           value={phoneInput}
                           onChange={(e) => setPhoneInput(e.target.value)}
@@ -835,56 +826,75 @@ export function AuthModal({
                       </div>
                     </div>
                   </div>
-                </>
-              )}
 
-              <div>
-                <label
-                  htmlFor="auth-email"
-                  className="block text-xs font-medium text-white/75 mb-1"
-                >
-                  Email Address{' '}
-                  {mode === 'signup' && <span className="text-[#FF0050]">*</span>}
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    id="auth-email"
-                    type="email"
-                    required
-                    autoComplete="email"
-                    value={emailInput}
-                    onChange={(e) => setEmailInput(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA]"
-                  />
-                </div>
-              </div>
+                  <div>
+                    <label
+                      htmlFor="auth-country"
+                      className="block text-xs font-medium text-white/75 mb-1"
+                    >
+                      Country
+                    </label>
+                    <div className="relative">
+                      <Globe className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <select
+                        id="auth-country"
+                        value={country}
+                        onChange={(e) => handleCountryChange(e.target.value)}
+                        className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white focus:outline-none focus:border-[#00F2EA]"
+                      >
+                        <option value="">Select your country</option>
+                        {ALL_COUNTRIES.map((c) => (
+                          <option key={c.code} value={c.name} className="bg-[#0D0F14] text-white">
+                            {c.flag} {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
 
-              {(mode === 'signup' || loginMethod === 'password') && (
-                <div>
-                  <label
-                    htmlFor="auth-password"
-                    className="block text-xs font-medium text-white/75 mb-1"
-                  >
-                    Password{' '}
-                    {mode === 'signup' && <span className="text-[#FF0050]">*</span>}
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="auth-password"
-                      type="password"
-                      required
-                      minLength={6}
-                      autoComplete={
-                        mode === 'login' ? 'current-password' : 'new-password'
-                      }
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="At least 6 characters"
-                      className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA]"
-                    />
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="auth-gender"
+                        className="block text-xs font-medium text-white/75 mb-1"
+                      >
+                        Gender
+                      </label>
+                      <select
+                        id="auth-gender"
+                        value={gender}
+                        onChange={(e) => setGender(e.target.value)}
+                        className="w-full h-11 px-3 rounded-xl bg-black border border-white/15 text-sm text-white focus:outline-none focus:border-[#00F2EA]"
+                      >
+                        <option value="">Select gender</option>
+                        {GENDER_OPTIONS.map((g) => (
+                          <option key={g} value={g} className="bg-[#0D0F14] text-white">
+                            {g}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="auth-dob"
+                        className="block text-xs font-medium text-white/75 mb-1"
+                      >
+                        Birthday
+                      </label>
+                      <div className="relative">
+                        <Calendar className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="auth-dob"
+                          type="date"
+                          max={maxBirthday}
+                          min="1920-01-01"
+                          value={dateOfBirth}
+                          onChange={(e) => setDateOfBirth(e.target.value)}
+                          className="w-full h-11 pl-9 pr-2 rounded-xl bg-black border border-white/15 text-sm text-white focus:outline-none focus:border-[#00F2EA] [color-scheme:dark]"
+                        />
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}
@@ -918,7 +928,7 @@ export function AuthModal({
                     ? loginMethod === 'otp'
                       ? 'Send Login Code'
                       : 'Log in'
-                    : 'Create Account & Verify Email'}
+                    : 'Sign Up & Get 6-Digit Code'}
                 </span>
               </button>
             </form>

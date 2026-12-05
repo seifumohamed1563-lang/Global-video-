@@ -380,14 +380,22 @@ export const SEED_THREADS: DirectThread[] = [
 ];
 
 export function getTrendingScore(video: VideoItem): number {
-  return (
+  const engagement =
     video.likes +
     video.commentsCount * 3 +
     video.shares * 4 +
     video.reposts * 5 +
-    video.bookmarks * 2 +
-    (video.isRemote ? 250_000 : 0)
-  );
+    video.bookmarks * 2;
+
+  if (video.isRemote) {
+    const createdMs = video.createdAtIso ? Date.parse(video.createdAtIso) : 0;
+    const recencyScore = Number.isFinite(createdMs)
+      ? Math.floor(createdMs / 1000)
+      : 0;
+    return 10_000_000_000 + recencyScore + engagement * 100;
+  }
+
+  return engagement;
 }
 
 export function sortVideosByTrending(list: VideoItem[]): VideoItem[] {

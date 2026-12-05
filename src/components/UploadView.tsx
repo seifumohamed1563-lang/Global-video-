@@ -69,8 +69,13 @@ export function UploadView({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('video/')) {
+    const isSupportedExt = /\.(mp4|m4v|webm|mov|qt)$/i.test(file.name);
+    if (!file.type.startsWith('video/') && !isSupportedExt) {
       setErrorMsg('Please select a valid MP4, MOV, or WebM video file.');
+      return;
+    }
+    if (file.size > 100 * 1024 * 1024) {
+      setErrorMsg('Video file must be under 100 MB.');
       return;
     }
     setErrorMsg(null);

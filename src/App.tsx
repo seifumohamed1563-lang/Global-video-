@@ -1025,7 +1025,10 @@ export default function App() {
   };
 
   const handlePublishVideo = (newVideo: VideoItem) => {
-    setVideos((prev) => [newVideo, ...prev]);
+    setVideos((prev) => [
+      newVideo,
+      ...prev.filter((v) => v.id !== newVideo.id),
+    ]);
     setActiveCategory('For You');
     setActiveNav('home');
     setActiveIndex(0);
@@ -1461,8 +1464,17 @@ export default function App() {
         }}
         onAuthSuccess={(msg, options) => {
           if (options?.redirectToFeed) {
+            setCommentsVideoId(null);
+            setShareVideo(null);
+            setInspectedCreator(null);
             setActiveNav('home');
             handleSelectCategory('For You');
+            setActiveIndex(0);
+            window.requestAnimationFrame(() => {
+              if (feedScrollRef.current) {
+                feedScrollRef.current.scrollTo({ top: 0, behavior: 'auto' });
+              }
+            });
           }
           showToast(msg);
         }}

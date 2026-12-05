@@ -380,7 +380,6 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
     const { data: videoRows, error: videosErr } = await supabase
       .from('videos')
       .select('*, profiles (*)')
-      .order('likes_count', { ascending: false })
       .order('created_at', { ascending: false })
       .limit(50);
 
@@ -535,11 +534,26 @@ export async function uploadVideoToSupabase(params: {
   const { file, userId, creator, caption, hashtags, category, audioTitle } =
     params;
 
-  const allowedTypes = ['video/mp4', 'video/webm', 'video/quicktime'];
-  if (!allowedTypes.includes(file.type)) {
+  const ext =
+    file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
+
+  const extToMime: Record<string, string> = {
+    mp4: 'video/mp4',
+    m4v: 'video/mp4',
+    webm: 'video/webm',
+    mov: 'video/quicktime',
+    qt: 'video/quicktime',
+  };
+
+  const resolvedMime =
+    file.type && ['video/mp4', 'video/webm', 'video/quicktime'].includes(file.type)
+      ? file.type
+      : extToMime[ext] || (file.type.startsWith('video/') ? 'video/mp4' : '');
+
+  if (!resolvedMime) {
     return {
       video: null,
-      error: 'Unsupported format. Please upload MP4, WebM, or MOV video.',
+      error: 'Unsupported format. Please upload an MP4, WebM, or MOV video file.',
     };
   }
   if (file.size > 100 * 1024 * 1024) {
@@ -549,22 +563,36 @@ export async function uploadVideoToSupabase(params: {
     };
   }
 
-  const ext =
-    file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
   const filePath = `${userId}/${Date.now()}_${Math.random()
     .toString(36)
     .slice(2, 8)}.${ext}`;
 
   try {
+    const {
+      data: { user: authUser },
+    } = await supabase.auth.getUser();
+    if (!authUser) {
+      return {
+        video: null,
+        error: 'Your session has expired. Please log in again to upload.',
+      };
+    }
+
+    // Guarantee profile row exists before inserting into videos (foreign key)
+    await ensureUserProfile(authUser);
+
     const { error: uploadErr } = await supabase.storage
       .from('videos')
       .upload(filePath, file, {
-        contentType: file.type,
+        contentType: resolvedMime,
         upsert: false,
       });
 
     if (uploadErr) {
-      return { video: null, error: uploadErr.message };
+      return {
+        video: null,
+        error: `Storage upload failed: ${uploadErr.message}`,
+      };
     }
 
     const { data: publicUrlData } = supabase.storage
@@ -589,7 +617,9 @@ export async function uploadVideoToSupabase(params: {
     if (insertErr || !insertedRow) {
       return {
         video: null,
-        error: insertErr?.message ?? 'Failed to save video metadata.',
+        error: insertErr
+          ? `Could not publish video record: ${insertErr.message}`
+          : 'Failed to save video metadata.',
       };
     }
 
