@@ -127,7 +127,7 @@ export function ProfileView({
           </span>
           <div className="flex items-center gap-2">
             <PWAInstallButton compact />
-            {authUserId ? (
+            {currentProfile?.isRegistered ? (
               <button
                 type="button"
                 onClick={onSignOut}
@@ -139,11 +139,11 @@ export function ProfileView({
             ) : (
               <button
                 type="button"
-                onClick={() => onRequireAuth()}
-                className="min-h-[36px] px-3 rounded-lg text-xs font-medium text-white/70 hover:text-white hover:bg-white/5 flex items-center gap-1.5"
+                onClick={() => onRequireAuth('Link your likes & videos across devices in 1 tap.')}
+                className="min-h-[36px] px-3.5 rounded-lg bg-[#FF0050] hover:bg-[#e60047] text-xs font-semibold text-white flex items-center gap-1.5 transition-colors"
               >
-                <LogIn className="w-3.5 h-3.5 text-[#00F2EA]" />
-                <span>Account</span>
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Sign up</span>
               </button>
             )}
           </div>
@@ -168,8 +168,8 @@ export function ProfileView({
               {currentProfile.country ? ` · ${currentProfile.country}` : ''}
               {currentProfile.phone
                 ? ` · ${currentProfile.phone}`
-                : authEmail
-                ? ` · ${authEmail}`
+                : authEmail || currentProfile.email
+                ? ` · ${authEmail || currentProfile.email}`
                 : ''}
             </p>
             {currentProfile.bio && (

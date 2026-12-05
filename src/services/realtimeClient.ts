@@ -1,10 +1,22 @@
-import type { CommentItem, SharedVideoPreview, VideoItem } from '../types';
+import type {
+  CommentItem,
+  InboxNotification,
+  SharedVideoPreview,
+  VideoItem,
+} from '../types';
 
 export interface StoredVideoEngagementSnapshot {
   likesDelta: number;
   sharesDelta: number;
   repostsDelta: number;
   extraComments: CommentItem[];
+}
+
+export interface RealtimeActorMeta {
+  id: string;
+  handle: string;
+  displayName: string;
+  avatarColor: string;
 }
 
 export interface ChatBroadcastPayload {
@@ -35,6 +47,10 @@ export interface RealtimeHandlers {
   onVideoRepost?: (videoId: string, delta: number, actorHandle?: string) => void;
   onVideoPublished?: (video: VideoItem) => void;
   onChatMessage?: (payload: ChatBroadcastPayload) => void;
+  onNotification?: (
+    recipientId: string,
+    notification: InboxNotification
+  ) => void;
   onStatusChange?: (connected: boolean) => void;
 }
 
@@ -123,6 +139,15 @@ class RealtimeClient {
             this.handlers.onVideoPublished?.(msg.video as VideoItem);
           } else if (msg.type === 'chat:message') {
             this.handlers.onChatMessage?.(msg.payload);
+          } else if (
+            msg.type === 'notification:new' &&
+            msg.notification &&
+            typeof msg.recipientId === 'string'
+          ) {
+            this.handlers.onNotification?.(
+              msg.recipientId,
+              msg.notification as InboxNotification
+            );
           }
         } catch {
           // Ignore malformed frame
@@ -158,20 +183,56 @@ class RealtimeClient {
     }
   }
 
-  emitLike(videoId: string, delta: 1 | -1) {
-    this.emit({ type: 'video:like', videoId, delta });
+  emitLike(
+    videoId: string,
+    delta: 1 | -1,
+    meta?: {
+      actor?: RealtimeActorMeta;
+      targetOwnerId?: string;
+      posterUrl?: string;
+    }
+  ) {
+    this.emit({ type: 'video:like', videoId, delta, ...meta });
   }
 
-  emitComment(videoId: string, comment: CommentItem) {
-    this.emit({ type: 'video:comment', videoId, comment });
+  emitComment(
+    videoId: string,
+    comment: CommentItem,
+    meta?: {
+      actor?: RealtimeActorMeta;
+      targetOwnerId?: string;
+      posterUrl?: string;
+    }
+  ) {
+    this.emit({ type: 'video:comment', videoId, comment, ...meta });
   }
 
-  emitShare(videoId: string) {
-    this.emit({ type: 'video:share', videoId });
+  emitShare(
+    videoId: string,
+    meta?: {
+      actor?: RealtimeActorMeta;
+      targetOwnerId?: string;
+      posterUrl?: string;
+    }
+  ) {
+    this.emit({ type: 'video:share', videoId, ...meta });
   }
 
-  emitRepost(videoId: string, delta: 1 | -1, actorHandle?: string) {
-    this.emit({ type: 'video:repost', videoId, delta, actorHandle });
+  emitRepost(
+    videoId: string,
+    delta: 1 | -1,
+    actorHandle?: string,
+    meta?: {
+      actor?: RealtimeActorMeta;
+      targetOwnerId?: string;
+      posterUrl?: string;
+    }
+  ) {
+    this.emit({ type: 'video:repost', videoId, delta, actorHandle, ...meta });
+  }
+
+  emitFollow(follower: RealtimeActorMeta, followingId: string) {
+    this.emit({ type: 'user:follow', follower, followingId });
   }
 
   emitVideoPublished(video: VideoItem) {

@@ -1,28 +1,47 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
+  BellRing,
   CheckCheck,
   Film,
+  Heart,
+  MessageCircle,
   MessageSquarePlus,
   Play,
   Radio,
+  Repeat2,
   Send,
+  Share2,
+  UserPlus,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { SEED_CREATORS } from '../data/seedVideos';
-import type { Creator, DirectThread, InboxNotification, SharedVideoPreview } from '../types';
+import type { BrowserPushStatus } from '../services/pushNotifications';
+import type {
+  Creator,
+  DirectThread,
+  InboxNotification,
+  NotificationType,
+  SharedVideoPreview,
+} from '../types';
 import { CreatorAvatar } from './CreatorAvatar';
 
 export const GLOBAL_LIVE_CHAT_THREAD_ID = 'global-live-chat';
+
+type NotificationFilter = 'all' | 'likes' | 'comments' | 'reposts' | 'social';
 
 interface InboxViewProps {
   notifications: InboxNotification[];
   threads: DirectThread[];
   contacts?: Creator[];
   initialThreadId?: string | null;
+  pushStatus: BrowserPushStatus;
+  onRequestPushPermission: () => void;
   onClearInitialThread?: () => void;
   onMarkAllRead: () => void;
+  onOpenNotification: (notification: InboxNotification) => void;
   onSelectVideo: (videoId: string) => void;
   onSendMessage: (threadId: string, text: string) => void;
   onStartThreadWithCreator: (creator: Creator) => string;
@@ -33,17 +52,27 @@ export function InboxView({
   threads,
   contacts = [],
   initialThreadId = null,
+  pushStatus,
+  onRequestPushPermission,
   onClearInitialThread,
   onMarkAllRead,
+  onOpenNotification,
   onSelectVideo,
   onSendMessage,
   onStartThreadWithCreator,
 }: InboxViewProps) {
-  const [section, setSection] = useState<'live' | 'messages' | 'activity'>(
-    initialThreadId ? 'messages' : 'live'
-  );
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(
+  const [section, setSection] = useState<'activity' | 'messages' | 'live'>(
     initialThreadId
+      ? initialThreadId === GLOBAL_LIVE_CHAT_THREAD_ID
+        ? 'live'
+        : 'messages'
+      : 'activity'
+  );
+  const [notifFilter, setNotifFilter] = useState<NotificationFilter>('all');
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(
+    initialThreadId && initialThreadId !== GLOBAL_LIVE_CHAT_THREAD_ID
+      ? initialThreadId
+      : null
   );
   const [messageDraft, setMessageDraft] = useState('');
   const [liveDraft, setLiveDraft] = useState('');
@@ -69,6 +98,35 @@ export function InboxView({
   const liveThread =
     threads.find((t) => t.id === GLOBAL_LIVE_CHAT_THREAD_ID) ?? null;
   const dmThreads = threads.filter((t) => t.id !== GLOBAL_LIVE_CHAT_THREAD_ID);
+
+  const unreadNotifCount = useMemo(
+    () => notifications.filter((n) => n.unread).length,
+    [notifications]
+  );
+  const unreadDmCount = useMemo(
+    () => dmThreads.filter((t) => t.unread).length,
+    [dmThreads]
+  );
+
+  const filteredNotifications = useMemo(() => {
+    if (notifFilter === 'all') return notifications;
+    if (notifFilter === 'likes') {
+      return notifications.filter((n) => n.type === 'like');
+    }
+    if (notifFilter === 'comments') {
+      return notifications.filter(
+        (n) => n.type === 'comment' || n.type === 'mention'
+      );
+    }
+    if (notifFilter === 'reposts') {
+      return notifications.filter(
+        (n) => n.type === 'repost' || n.type === 'share'
+      );
+    }
+    return notifications.filter(
+      (n) => n.type === 'follow' || n.type === 'message'
+    );
+  }, [notifications, notifFilter]);
 
   useEffect(() => {
     if (activeThread) {
@@ -135,9 +193,8 @@ export function InboxView({
               </div>
             </div>
           </div>
-          <span className="text-[11px] font-medium text-[#00F2EA] flex items-center gap-1.5 shrink-0">
-            <span className="w-2 h-2 rounded-full bg-[#00F2EA] animate-pulse" />
-            Live
+          <span className="text-[11px] font-medium text-[#00F2EA] shrink-0">
+            Real-time
           </span>
         </header>
 
@@ -208,22 +265,22 @@ export function InboxView({
 
   return (
     <section
-      aria-label="Inbox and activity"
+      aria-label="Notifications and inbox"
       className="h-full w-full overflow-y-auto bg-black text-white pb-20 lg:pb-8"
     >
       <div className="max-w-2xl mx-auto px-4 pt-4">
-        <div className="flex items-center justify-between pb-3">
-          <h1 className="text-lg font-display font-bold tracking-tight">
-            Inbox
+        <div className="flex items-center justify-between pb-3 gap-2">
+          <h1 className="text-lg font-display font-bold tracking-tight whitespace-nowrap">
+            Notifications & Inbox
           </h1>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => {
                 setSection('messages');
                 setShowNewChatPicker((prev) => !prev);
               }}
-              className="min-h-[40px] px-3 rounded-lg text-xs font-semibold text-[#00F2EA] hover:bg-white/5 flex items-center gap-1.5"
+              className="min-h-[40px] px-2.5 rounded-lg text-xs font-semibold text-[#00F2EA] hover:bg-white/5 flex items-center gap-1.5 whitespace-nowrap"
             >
               <MessageSquarePlus className="w-4 h-4" />
               <span>New Chat</span>
@@ -231,7 +288,7 @@ export function InboxView({
             <button
               type="button"
               onClick={onMarkAllRead}
-              className="min-h-[40px] px-3 rounded-lg text-xs font-medium text-white/70 hover:text-white hover:bg-white/5 flex items-center gap-1.5"
+              className="min-h-[40px] px-2.5 rounded-lg text-xs font-medium text-white/70 hover:text-white hover:bg-white/5 flex items-center gap-1.5 whitespace-nowrap"
             >
               <CheckCheck className="w-4 h-4" />
               <span>Mark read</span>
@@ -244,10 +301,46 @@ export function InboxView({
           <button
             type="button"
             onClick={() => {
+              setSection('activity');
+              setShowNewChatPicker(false);
+            }}
+            className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+              section === 'activity'
+                ? 'bg-[#181B22] text-white'
+                : 'text-white/55 hover:text-white'
+            }`}
+          >
+            <Bell className="w-3.5 h-3.5 text-[#FF0050]" />
+            <span>Activity</span>
+            {unreadNotifCount > 0 && (
+              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF0050] text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
+                {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection('messages')}
+            className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+              section === 'messages'
+                ? 'bg-[#181B22] text-white'
+                : 'text-white/55 hover:text-white'
+            }`}
+          >
+            <span>Messages</span>
+            {unreadDmCount > 0 && (
+              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF0050] text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
+                {unreadDmCount > 99 ? '99+' : unreadDmCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               setSection('live');
               setShowNewChatPicker(false);
             }}
-            className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+            className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
               section === 'live'
                 ? 'bg-[#181B22] text-white'
                 : 'text-white/55 hover:text-white'
@@ -255,31 +348,6 @@ export function InboxView({
           >
             <Radio className="w-3.5 h-3.5 text-[#00F2EA]" />
             <span>Live Chat</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSection('messages')}
-            className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
-              section === 'messages'
-                ? 'bg-[#181B22] text-white'
-                : 'text-white/55 hover:text-white'
-            }`}
-          >
-            Messages
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSection('activity');
-              setShowNewChatPicker(false);
-            }}
-            className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
-              section === 'activity'
-                ? 'bg-[#181B22] text-white'
-                : 'text-white/55 hover:text-white'
-            }`}
-          >
-            Activity
           </button>
         </div>
 
@@ -393,44 +461,133 @@ export function InboxView({
             </form>
           </div>
         ) : section === 'activity' ? (
-          <div className="divide-y divide-white/8">
-            {notifications.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  if (item.videoId) onSelectVideo(item.videoId);
-                }}
-                className="w-full py-3.5 px-2 flex items-center gap-3 text-left hover:bg-white/[0.03] rounded-xl transition-colors"
-              >
-                <CreatorAvatar
-                  name={item.actorName}
-                  handle={item.actorHandle}
-                  color={item.actorColor}
-                  size="md"
-                />
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm text-white/95 leading-snug">
-                    <span className="font-semibold">{item.actorHandle}</span>{' '}
-                    <span className="text-white/75">{item.message}</span>
-                  </div>
-                  <div className="mt-1 text-xs text-white/45 flex items-center gap-2">
-                    <span>{item.timestamp}</span>
-                    {item.unread && (
-                      <span className="text-[#FF0050] font-semibold">New</span>
-                    )}
+          <div className="space-y-3">
+            {/* Browser Push Notifications Opt-In Card */}
+            {pushStatus !== 'unsupported' && pushStatus !== 'granted' && (
+              <div className="p-3.5 rounded-2xl bg-[#0D1017] border border-white/12 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-9 h-9 rounded-xl bg-[#FF0050]/15 text-[#FF0050] flex items-center justify-center shrink-0">
+                    <BellRing className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white truncate">
+                      Real-time Push Alerts
+                    </div>
+                    <div className="text-[11px] text-white/55 truncate">
+                      {pushStatus === 'denied'
+                        ? 'Blocked in browser settings — allow notifications to get alerts'
+                        : 'Get instant alerts for likes, comments, follows & messages'}
+                    </div>
                   </div>
                 </div>
-                {item.posterUrl && (
-                  <img
-                    src={item.posterUrl}
-                    alt=""
-                    referrerPolicy="no-referrer"
-                    className="w-11 h-14 rounded-lg object-cover shrink-0 border border-white/10"
-                  />
+                {pushStatus === 'default' && (
+                  <button
+                    type="button"
+                    onClick={onRequestPushPermission}
+                    className="h-9 px-3.5 rounded-xl bg-[#FF0050] hover:bg-[#e60047] text-white text-xs font-semibold shrink-0 whitespace-nowrap transition-colors"
+                  >
+                    Enable
+                  </button>
                 )}
-              </button>
-            ))}
+              </div>
+            )}
+
+            {/* Category filter strip */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+              {(
+                [
+                  { id: 'all', label: 'All activity' },
+                  { id: 'likes', label: 'Likes' },
+                  { id: 'comments', label: 'Comments' },
+                  { id: 'reposts', label: 'Reposts & Shares' },
+                  { id: 'social', label: 'Follows & DMs' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setNotifFilter(f.id)}
+                  className={`h-8 px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    notifFilter === f.id
+                      ? 'bg-white text-black'
+                      : 'bg-[#12151D] text-white/65 hover:text-white'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            {filteredNotifications.length === 0 ? (
+              <div className="py-12 text-center space-y-1.5">
+                <p className="text-sm font-medium text-white/75">
+                  No activity here yet
+                </p>
+                <p className="text-xs text-white/45">
+                  Likes, comments, reposts, shares, follows, and messages will appear here live.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-white/8">
+                {filteredNotifications.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onOpenNotification(item)}
+                    className={`w-full py-3.5 px-2.5 flex items-center gap-3 text-left hover:bg-white/[0.04] rounded-xl transition-colors ${
+                      item.unread ? 'bg-white/[0.02]' : ''
+                    }`}
+                  >
+                    <div className="relative shrink-0">
+                      <CreatorAvatar
+                        name={item.actorName}
+                        handle={item.actorHandle}
+                        color={item.actorColor}
+                        size="md"
+                      />
+                      <NotificationTypeBadge type={item.type} />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm text-white/95 leading-snug">
+                        <span className="font-semibold">
+                          {item.actorName || item.actorHandle}
+                        </span>{' '}
+                        <span className="text-white/75">{item.message}</span>
+                      </div>
+                      <div className="mt-1 text-xs text-white/45 flex items-center gap-1.5">
+                        <span>{item.actorHandle}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{item.timestamp}</span>
+                        {item.unread && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-[#FF0050] font-semibold">
+                              New
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {item.posterUrl ? (
+                      <img
+                        src={item.posterUrl}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="w-11 h-14 rounded-lg object-cover shrink-0 border border-white/10"
+                      />
+                    ) : item.type === 'follow' ? (
+                      <span className="h-8 px-3 rounded-lg bg-[#181B22] border border-white/10 text-xs font-semibold text-white/85 flex items-center shrink-0">
+                        View
+                      </span>
+                    ) : item.type === 'message' ? (
+                      <span className="h-8 px-3 rounded-lg bg-[#FF0050]/15 text-xs font-semibold text-[#FF0050] flex items-center shrink-0">
+                        Reply
+                      </span>
+                    ) : null}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-white/8">
@@ -481,6 +638,52 @@ export function InboxView({
         )}
       </div>
     </section>
+  );
+}
+
+function NotificationTypeBadge({ type }: { type: NotificationType }) {
+  const config: Record<
+    NotificationType,
+    { bg: string; icon: React.ReactNode }
+  > = {
+    like: {
+      bg: 'bg-[#FF0050]',
+      icon: <Heart className="w-2.5 h-2.5 text-white fill-white" />,
+    },
+    comment: {
+      bg: 'bg-[#00F2EA]',
+      icon: <MessageCircle className="w-2.5 h-2.5 text-black fill-black" />,
+    },
+    mention: {
+      bg: 'bg-[#00F2EA]',
+      icon: <MessageCircle className="w-2.5 h-2.5 text-black" />,
+    },
+    repost: {
+      bg: 'bg-emerald-500',
+      icon: <Repeat2 className="w-2.5 h-2.5 text-white" />,
+    },
+    share: {
+      bg: 'bg-sky-500',
+      icon: <Share2 className="w-2.5 h-2.5 text-white" />,
+    },
+    follow: {
+      bg: 'bg-violet-500',
+      icon: <UserPlus className="w-2.5 h-2.5 text-white" />,
+    },
+    message: {
+      bg: 'bg-[#FF2E54]',
+      icon: <Send className="w-2.5 h-2.5 text-white" />,
+    },
+  };
+
+  const entry = config[type] ?? config.like;
+  return (
+    <span
+      aria-hidden="true"
+      className={`absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full ${entry.bg} border-2 border-black flex items-center justify-center`}
+    >
+      {entry.icon}
+    </span>
   );
 }
 

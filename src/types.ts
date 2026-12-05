@@ -17,6 +17,8 @@ export interface Creator {
   gender?: string;
   dateOfBirth?: string;
   phone?: string;
+  email?: string;
+  isRegistered?: boolean;
   bio: string;
   avatarUrl?: string;
   avatarColor: string;
@@ -81,9 +83,19 @@ export interface DirectMessage {
   sharedVideo?: SharedVideoPreview;
 }
 
+export type NotificationType =
+  | 'like'
+  | 'comment'
+  | 'repost'
+  | 'share'
+  | 'follow'
+  | 'message'
+  | 'mention';
+
 export interface InboxNotification {
   id: string;
-  type: 'like' | 'comment' | 'follow' | 'mention' | 'repost';
+  type: NotificationType;
+  actorId?: string;
   actorHandle: string;
   actorName: string;
   actorColor: string;
@@ -91,6 +103,8 @@ export interface InboxNotification {
   timestamp: string;
   unread: boolean;
   videoId?: string;
+  commentId?: string;
+  threadId?: string;
   posterUrl?: string;
 }
 

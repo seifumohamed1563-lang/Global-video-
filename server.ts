@@ -50,11 +50,72 @@ interface ChatMessagePayload {
   sharedVideo?: SharedVideoPayload;
 }
 
+interface ActorPayload {
+  id: string;
+  handle: string;
+  displayName: string;
+  avatarColor: string;
+}
+
+interface NotificationPayload {
+  id: string;
+  type: 'like' | 'comment' | 'repost' | 'share' | 'follow' | 'message';
+  actorId?: string;
+  actorHandle: string;
+  actorName: string;
+  actorColor: string;
+  message: string;
+  timestamp: string;
+  unread: boolean;
+  videoId?: string;
+  commentId?: string;
+  threadId?: string;
+  posterUrl?: string;
+}
+
 type InboundEvent =
-  | { type: 'video:like'; eventId: string; videoId: string; delta: number }
-  | { type: 'video:comment'; eventId: string; videoId: string; comment: CommentPayload }
-  | { type: 'video:share'; eventId: string; videoId: string }
-  | { type: 'video:repost'; eventId: string; videoId: string; delta: number; actorHandle?: string }
+  | {
+      type: 'video:like';
+      eventId: string;
+      videoId: string;
+      delta: number;
+      actor?: ActorPayload;
+      targetOwnerId?: string;
+      posterUrl?: string;
+    }
+  | {
+      type: 'video:comment';
+      eventId: string;
+      videoId: string;
+      comment: CommentPayload;
+      actor?: ActorPayload;
+      targetOwnerId?: string;
+      posterUrl?: string;
+    }
+  | {
+      type: 'video:share';
+      eventId: string;
+      videoId: string;
+      actor?: ActorPayload;
+      targetOwnerId?: string;
+      posterUrl?: string;
+    }
+  | {
+      type: 'video:repost';
+      eventId: string;
+      videoId: string;
+      delta: number;
+      actorHandle?: string;
+      actor?: ActorPayload;
+      targetOwnerId?: string;
+      posterUrl?: string;
+    }
+  | {
+      type: 'user:follow';
+      eventId: string;
+      follower: ActorPayload;
+      followingId: string;
+    }
   | { type: 'video:publish'; eventId: string; video: Record<string, unknown> }
   | { type: 'chat:send'; eventId: string; payload: ChatMessagePayload };
 
@@ -173,6 +234,37 @@ async function startServer() {
       if (!msg || typeof msg !== 'object') return;
       if (!recordEventId(msg.eventId)) return;
 
+      const emitRealtimeNotification = (
+        recipientId: string | undefined,
+        actor: ActorPayload | undefined,
+        partial: Omit<
+          NotificationPayload,
+          'id' | 'actorId' | 'actorHandle' | 'actorName' | 'actorColor' | 'timestamp' | 'unread'
+        >
+      ) => {
+        if (!recipientId || !actor || recipientId === actor.id) return;
+        const notification: NotificationPayload = {
+          id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          actorId: actor.id,
+          actorHandle: actor.handle,
+          actorName: actor.displayName,
+          actorColor: actor.avatarColor,
+          timestamp: 'Just now',
+          unread: true,
+          ...partial,
+        };
+        broadcast(
+          wss,
+          {
+            type: 'notification:new',
+            eventId: `notif-${msg?.eventId ?? Date.now()}`,
+            recipientId,
+            notification,
+          },
+          socket
+        );
+      };
+
       if (msg.type === 'video:like' && typeof msg.videoId === 'string') {
         const delta = msg.delta >= 0 ? 1 : -1;
         const stats = getOrCreateVideoStats(msg.videoId);
@@ -187,6 +279,14 @@ async function startServer() {
           },
           socket
         );
+        if (delta > 0) {
+          emitRealtimeNotification(msg.targetOwnerId, msg.actor, {
+            type: 'like',
+            message: 'liked your video',
+            videoId: msg.videoId,
+            posterUrl: msg.posterUrl,
+          });
+        }
       } else if (
         msg.type === 'video:comment' &&
         typeof msg.videoId === 'string' &&
@@ -207,6 +307,13 @@ async function startServer() {
           },
           socket
         );
+        emitRealtimeNotification(msg.targetOwnerId, msg.actor, {
+          type: 'comment',
+          message: `commented: "${msg.comment.text.slice(0, 80)}"`,
+          videoId: msg.videoId,
+          commentId: msg.comment.id,
+          posterUrl: msg.posterUrl,
+        });
       } else if (msg.type === 'video:share' && typeof msg.videoId === 'string') {
         const stats = getOrCreateVideoStats(msg.videoId);
         stats.sharesDelta += 1;
@@ -219,6 +326,12 @@ async function startServer() {
           },
           socket
         );
+        emitRealtimeNotification(msg.targetOwnerId, msg.actor, {
+          type: 'share',
+          message: 'shared your video',
+          videoId: msg.videoId,
+          posterUrl: msg.posterUrl,
+        });
       } else if (msg.type === 'video:repost' && typeof msg.videoId === 'string') {
         const delta = msg.delta >= 0 ? 1 : -1;
         const stats = getOrCreateVideoStats(msg.videoId);
@@ -234,6 +347,23 @@ async function startServer() {
           },
           socket
         );
+        if (delta > 0) {
+          emitRealtimeNotification(msg.targetOwnerId, msg.actor, {
+            type: 'repost',
+            message: 'reposted your video',
+            videoId: msg.videoId,
+            posterUrl: msg.posterUrl,
+          });
+        }
+      } else if (
+        msg.type === 'user:follow' &&
+        msg.follower &&
+        typeof msg.followingId === 'string'
+      ) {
+        emitRealtimeNotification(msg.followingId, msg.follower, {
+          type: 'follow',
+          message: 'started following you',
+        });
       } else if (
         msg.type === 'video:publish' &&
         msg.video &&
@@ -268,6 +398,24 @@ async function startServer() {
           },
           socket
         );
+        if (payload.threadId !== 'global-live-chat' && payload.recipientId) {
+          emitRealtimeNotification(
+            payload.recipientId,
+            {
+              id: payload.senderId,
+              handle: payload.senderHandle,
+              displayName: payload.senderName,
+              avatarColor: payload.senderColor,
+            },
+            {
+              type: 'message',
+              message: payload.sharedVideo
+                ? 'sent you a video'
+                : `sent you a message: "${(payload.text || 'New message').slice(0, 70)}"`,
+              threadId: payload.threadId,
+            }
+          );
+        }
       }
     });
   });

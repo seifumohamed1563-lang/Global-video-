@@ -5,9 +5,16 @@ import type {
   CommentItem,
   Creator,
   DirectMessage,
+  InboxNotification,
+  NotificationType,
   SharedVideoPreview,
   VideoItem,
 } from '../types';
+import {
+  clearGuestActivityAfterLink,
+  getGuestActivity,
+  type GuestUploadedClipSnapshot,
+} from './guestSession';
 
 export interface ProfileRow {
   id: string;
@@ -976,7 +983,164 @@ export async function persistFollowToggle(
   }
 }
 
+interface NotificationRow {
+  id: string;
+  recipient_id: string;
+  actor_id: string | null;
+  actor_handle: string;
+  actor_name: string;
+  actor_color: string;
+  type: NotificationType;
+  message: string;
+  video_id: string | null;
+  comment_id: string | null;
+  thread_key: string | null;
+  poster_url: string | null;
+  read: boolean;
+  created_at: string;
+}
+
+function mapNotificationRow(row: NotificationRow): InboxNotification {
+  return {
+    id: row.id,
+    type: row.type,
+    actorId: row.actor_id ?? undefined,
+    actorHandle: row.actor_handle || '@creator',
+    actorName: row.actor_name || 'Creator',
+    actorColor: row.actor_color || '#2B3344',
+    message: row.message,
+    timestamp: formatRelativeTime(row.created_at),
+    unread: !row.read,
+    videoId: row.video_id ?? undefined,
+    commentId: row.comment_id ?? undefined,
+    threadId: row.thread_key ?? undefined,
+    posterUrl: isSafeMediaUrl(row.poster_url) || undefined,
+  };
+}
+
+export async function fetchUserNotifications(
+  userId: string
+): Promise<InboxNotification[]> {
+  if (!UUID_REGEX.test(userId)) return [];
+  try {
+    const { data, error } = await supabase
+      .from('notifications')
+      .select('*')
+      .eq('recipient_id', userId)
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (error || !data) return [];
+    return (data as NotificationRow[]).map(mapNotificationRow);
+  } catch {
+    return [];
+  }
+}
+
+export async function markNotificationsRead(
+  userId: string,
+  notificationId?: string
+): Promise<void> {
+  if (!UUID_REGEX.test(userId)) return;
+  try {
+    let query = supabase
+      .from('notifications')
+      .update({ read: true })
+      .eq('recipient_id', userId);
+    if (notificationId && UUID_REGEX.test(notificationId)) {
+      query = query.eq('id', notificationId);
+    } else {
+      query = query.eq('read', false);
+    }
+    await query;
+  } catch {
+    // Non-fatal if notifications table isn't created yet
+  }
+}
+
+export async function linkGuestActivityToAccount(params: {
+  user: User;
+  guestProfile: Creator;
+}): Promise<{ linkedLikes: number; linkedVideos: number }> {
+  const { user, guestProfile } = params;
+  const activity = getGuestActivity();
+
+  const hasActivity =
+    activity.likedVideoIds.length > 0 ||
+    activity.repostedVideoIds.length > 0 ||
+    activity.followedCreatorIds.length > 0 ||
+    activity.uploadedVideos.length > 0;
+
+  // Always preserve customized guest display name/bio if not set on the new user
+  if (
+    guestProfile.displayName &&
+    !guestProfile.displayName.startsWith('User_')
+  ) {
+    const cleanHandle = guestProfile.handle.startsWith('@')
+      ? guestProfile.handle
+      : `@${guestProfile.handle}`;
+    await updateUserProfile(user.id, {
+      displayName: guestProfile.displayName,
+      handle: cleanHandle,
+      bio: guestProfile.bio || '',
+    }).catch(() => {});
+  }
+
+  if (!hasActivity) {
+    return { linkedLikes: 0, linkedVideos: 0 };
+  }
+
+  let linkedLikes = 0;
+  let linkedVideos = 0;
+
+  for (const videoId of activity.likedVideoIds) {
+    if (UUID_REGEX.test(videoId)) {
+      const { error } = await persistLikeToggle(videoId, user.id, true);
+      if (!error) linkedLikes += 1;
+    }
+  }
+
+  for (const videoId of activity.repostedVideoIds) {
+    if (UUID_REGEX.test(videoId)) {
+      await persistRepostToggle(videoId, user.id, true).catch(() => {});
+    }
+  }
+
+  for (const creatorId of activity.followedCreatorIds) {
+    if (UUID_REGEX.test(creatorId) && creatorId !== user.id) {
+      await persistFollowToggle(user.id, creatorId, true).catch(() => {});
+    }
+  }
+
+  const origin =
+    typeof window !== 'undefined' ? window.location.origin : '';
+
+  const migrateClip = async (clip: GuestUploadedClipSnapshot) => {
+    const resolvedUrl = clip.videoUrl.startsWith('/')
+      ? `${origin}${clip.videoUrl}`
+      : clip.videoUrl;
+    const { error } = await supabase.from('videos').insert({
+      user_id: user.id,
+      video_url: resolvedUrl,
+      poster_url: clip.posterUrl || null,
+      caption: clip.caption,
+      hashtags: clip.hashtags,
+      category: clip.category,
+      audio_title: clip.audioTitle,
+    });
+    if (!error) linkedVideos += 1;
+  };
+
+  for (const clip of activity.uploadedVideos) {
+    await migrateClip(clip).catch(() => {});
+  }
+
+  clearGuestActivityAfterLink();
+  return { linkedLikes, linkedVideos };
+}
+
 export function subscribeToSupabaseRealtime(callbacks: {
+  currentUserId?: string | null;
   onVideoCountsUpdated?: (payload: {
     id: string;
     likes_count: number;
@@ -994,6 +1158,7 @@ export function subscribeToSupabaseRealtime(callbacks: {
     sharedVideo?: SharedVideoPreview;
     createdAt: string;
   }) => void;
+  onNotificationInserted?: (notification: InboxNotification) => void;
 }) {
   try {
     const channel = supabase
@@ -1059,6 +1224,21 @@ export function subscribeToSupabaseRealtime(callbacks: {
             sharedVideo: row.shared_video ?? undefined,
             createdAt: row.created_at,
           });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'notifications' },
+        (payload) => {
+          const row = payload.new as NotificationRow;
+          if (!row?.id) return;
+          if (
+            callbacks.currentUserId &&
+            row.recipient_id !== callbacks.currentUserId
+          ) {
+            return;
+          }
+          callbacks.onNotificationInserted?.(mapNotificationRow(row));
         }
       )
       .subscribe();

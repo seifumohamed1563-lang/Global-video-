@@ -7,6 +7,7 @@ import { CreatorAvatar } from './CreatorAvatar';
 interface CommentsContentProps {
   video: VideoItem;
   currentProfile?: Creator | null;
+  highlightCommentId?: string | null;
   onAddComment: (videoId: string, text: string) => void;
   onToggleCommentLike: (videoId: string, commentId: string) => void;
   onClose?: () => void;
@@ -16,6 +17,7 @@ interface CommentsContentProps {
 export function CommentsContent({
   video,
   currentProfile,
+  highlightCommentId,
   onAddComment,
   onToggleCommentLike,
   onClose,
@@ -70,45 +72,57 @@ export function CommentsContent({
             No comments yet. Start the conversation below.
           </div>
         ) : (
-          video.comments.map((comment) => (
-            <div key={comment.id} className="flex items-start gap-3">
-              <CreatorAvatar
-                name={comment.authorName}
-                handle={comment.authorHandle}
-                color={comment.authorColor}
-                size="sm"
-              />
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 text-xs text-white/60">
-                  <span className="font-semibold text-white/90 truncate">
-                    {comment.authorHandle}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="shrink-0">{comment.createdAt}</span>
-                </div>
-                <p className="mt-1 text-[13.5px] leading-snug text-white/90 break-words">
-                  {comment.text}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onToggleCommentLike(video.id, comment.id)}
-                aria-label={comment.likedByMe ? 'Unlike comment' : 'Like comment'}
-                className="min-h-[40px] min-w-[36px] flex flex-col items-center justify-center gap-0.5 text-white/55 hover:text-white shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF2E54] rounded-lg"
+          video.comments.map((comment) => {
+            const isHighlighted = highlightCommentId === comment.id;
+            return (
+              <div
+                key={comment.id}
+                className={`flex items-start gap-3 rounded-xl transition-colors ${
+                  isHighlighted
+                    ? 'p-2 -mx-2 bg-[#00F2EA]/10 border border-[#00F2EA]/35'
+                    : ''
+                }`}
               >
-                <Heart
-                  className={`w-4 h-4 ${
-                    comment.likedByMe
-                      ? 'text-[#FF2E54] fill-[#FF2E54]'
-                      : 'text-white/55'
-                  }`}
+                <CreatorAvatar
+                  name={comment.authorName}
+                  handle={comment.authorHandle}
+                  color={comment.authorColor}
+                  size="sm"
                 />
-                <span className="text-[11px] tabular-nums">
-                  {formatCompactCount(comment.likes)}
-                </span>
-              </button>
-            </div>
-          ))
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 text-xs text-white/60">
+                    <span className="font-semibold text-white/90 truncate">
+                      {comment.authorHandle}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0">{comment.createdAt}</span>
+                  </div>
+                  <p className="mt-1 text-[13.5px] leading-snug text-white/90 break-words">
+                    {comment.text}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onToggleCommentLike(video.id, comment.id)}
+                  aria-label={
+                    comment.likedByMe ? 'Unlike comment' : 'Like comment'
+                  }
+                  className="min-h-[40px] min-w-[36px] flex flex-col items-center justify-center gap-0.5 text-white/55 hover:text-white shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF2E54] rounded-lg"
+                >
+                  <Heart
+                    className={`w-4 h-4 ${
+                      comment.likedByMe
+                        ? 'text-[#FF2E54] fill-[#FF2E54]'
+                        : 'text-white/55'
+                    }`}
+                  />
+                  <span className="text-[11px] tabular-nums">
+                    {formatCompactCount(comment.likes)}
+                  </span>
+                </button>
+              </div>
+            );
+          })
         )}
       </div>
 
@@ -148,6 +162,7 @@ export function CommentsContent({
 interface CommentsSheetProps {
   video: VideoItem | null;
   currentProfile?: Creator | null;
+  highlightCommentId?: string | null;
   onClose: () => void;
   onAddComment: (videoId: string, text: string) => void;
   onToggleCommentLike: (videoId: string, commentId: string) => void;
@@ -156,6 +171,7 @@ interface CommentsSheetProps {
 export function CommentsSheet({
   video,
   currentProfile,
+  highlightCommentId,
   onClose,
   onAddComment,
   onToggleCommentLike,
@@ -177,6 +193,7 @@ export function CommentsSheet({
         <CommentsContent
           video={video}
           currentProfile={currentProfile}
+          highlightCommentId={highlightCommentId}
           onAddComment={onAddComment}
           onToggleCommentLike={onToggleCommentLike}
           onClose={onClose}

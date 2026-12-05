@@ -60,9 +60,11 @@ declare
   gender_val text;
   dob_val date;
   phone_val text;
+  avatar_val text;
 begin
   full_name_val := coalesce(
     nullif(trim(new.raw_user_meta_data ->> 'full_name'), ''),
+    nullif(trim(new.raw_user_meta_data ->> 'name'), ''),
     nullif(trim(new.raw_user_meta_data ->> 'display_name'), ''),
     split_part(coalesce(new.email, 'Creator'), '@', 1)
   );
@@ -85,11 +87,17 @@ begin
 
   display_val := coalesce(
     nullif(trim(new.raw_user_meta_data ->> 'display_name'), ''),
+    nullif(trim(new.raw_user_meta_data ->> 'name'), ''),
     full_name_val
   );
   country_val := coalesce(trim(new.raw_user_meta_data ->> 'country'), '');
   gender_val := coalesce(trim(new.raw_user_meta_data ->> 'gender'), '');
   phone_val := coalesce(nullif(trim(new.phone), ''), trim(new.raw_user_meta_data ->> 'phone'), '');
+  avatar_val := coalesce(
+    nullif(trim(new.raw_user_meta_data ->> 'avatar_url'), ''),
+    nullif(trim(new.raw_user_meta_data ->> 'picture'), ''),
+    null
+  );
 
   begin
     dob_val := nullif(trim(new.raw_user_meta_data ->> 'date_of_birth'), '')::date;
@@ -98,10 +106,10 @@ begin
   end;
 
   insert into public.profiles (
-    id, handle, display_name, full_name, country, gender, date_of_birth, phone, bio, avatar_color
+    id, handle, display_name, full_name, country, gender, date_of_birth, phone, bio, avatar_url, avatar_color
   )
   values (
-    new.id, final_handle, display_val, full_name_val, country_val, gender_val, dob_val, phone_val, '', '#2B3344'
+    new.id, final_handle, display_val, full_name_val, country_val, gender_val, dob_val, phone_val, '', avatar_val, '#2B3344'
   )
   on conflict (id) do nothing;
 
@@ -396,7 +404,7 @@ create policy "Users can unfollow creators"
   to authenticated
   using (auth.uid() = follower_id);
 
--- Atomic share increment RPC (allows any viewer to increment share count cleanly)
+-- Atomic share increment RPC (allows any viewer to increment share count & notify owner)
 create or replace function public.increment_video_share(target_video_id uuid)
 returns integer
 language plpgsql
@@ -405,14 +413,309 @@ set search_path = public
 as $$
 declare
   new_shares integer;
+  video_owner uuid;
+  video_poster text;
+  actor_uid uuid;
+  actor_prof record;
 begin
   update public.videos
     set shares_count = shares_count + 1
     where id = target_video_id
-    returning shares_count into new_shares;
+    returning shares_count, user_id, poster_url
+    into new_shares, video_owner, video_poster;
+
+  actor_uid := auth.uid();
+  if actor_uid is not null and video_owner is not null and video_owner <> actor_uid then
+    select handle, display_name, avatar_color
+      into actor_prof
+      from public.profiles
+      where id = actor_uid;
+
+    insert into public.notifications (
+      recipient_id, actor_id, actor_handle, actor_name, actor_color,
+      type, message, video_id, poster_url
+    )
+    values (
+      video_owner,
+      actor_uid,
+      coalesce(actor_prof.handle, '@creator'),
+      coalesce(actor_prof.display_name, 'Creator'),
+      coalesce(actor_prof.avatar_color, '#2B3344'),
+      'share',
+      'shared your video',
+      target_video_id,
+      video_poster
+    );
+  end if;
+
   return coalesce(new_shares, 0);
 end;
 $$;
+
+-- 8. NOTIFICATIONS TABLE (TikTok-style Real-Time Activity Feed)
+create table if not exists public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  recipient_id uuid not null references public.profiles(id) on delete cascade,
+  actor_id uuid references public.profiles(id) on delete set null,
+  actor_handle text not null default '@creator',
+  actor_name text not null default 'Creator',
+  actor_color text not null default '#2B3344',
+  type text not null check (type in ('like', 'comment', 'repost', 'share', 'follow', 'message')),
+  message text not null,
+  video_id uuid references public.videos(id) on delete cascade,
+  comment_id uuid references public.comments(id) on delete cascade,
+  thread_key text,
+  poster_url text,
+  read boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists notifications_recipient_idx
+  on public.notifications (recipient_id, created_at desc);
+create index if not exists notifications_unread_idx
+  on public.notifications (recipient_id, read)
+  where read = false;
+
+alter table public.notifications enable row level security;
+
+drop policy if exists "Users can read their own notifications" on public.notifications;
+create policy "Users can read their own notifications"
+  on public.notifications for select
+  to authenticated
+  using (auth.uid() = recipient_id);
+
+drop policy if exists "Users can update their own notifications" on public.notifications;
+create policy "Users can update their own notifications"
+  on public.notifications for update
+  to authenticated
+  using (auth.uid() = recipient_id)
+  with check (auth.uid() = recipient_id);
+
+drop policy if exists "Authenticated users can insert notifications" on public.notifications;
+create policy "Authenticated users can insert notifications"
+  on public.notifications for insert
+  to authenticated
+  with check (auth.uid() = actor_id);
+
+create or replace function public.notify_on_like()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_owner uuid;
+  v_poster text;
+  p_rec record;
+begin
+  select user_id, poster_url into v_owner, v_poster
+    from public.videos where id = new.video_id;
+
+  if v_owner is null or v_owner = new.user_id then
+    return new;
+  end if;
+
+  select handle, display_name, avatar_color into p_rec
+    from public.profiles where id = new.user_id;
+
+  insert into public.notifications (
+    recipient_id, actor_id, actor_handle, actor_name, actor_color,
+    type, message, video_id, poster_url
+  )
+  values (
+    v_owner,
+    new.user_id,
+    coalesce(p_rec.handle, '@creator'),
+    coalesce(p_rec.display_name, 'Creator'),
+    coalesce(p_rec.avatar_color, '#2B3344'),
+    'like',
+    'liked your video',
+    new.video_id,
+    v_poster
+  );
+  return new;
+end;
+$$;
+
+drop trigger if exists on_like_notify on public.likes;
+create trigger on_like_notify
+  after insert on public.likes
+  for each row execute function public.notify_on_like();
+
+create or replace function public.notify_on_comment()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_owner uuid;
+  v_poster text;
+  p_rec record;
+begin
+  select user_id, poster_url into v_owner, v_poster
+    from public.videos where id = new.video_id;
+
+  if v_owner is null or v_owner = new.user_id then
+    return new;
+  end if;
+
+  select handle, display_name, avatar_color into p_rec
+    from public.profiles where id = new.user_id;
+
+  insert into public.notifications (
+    recipient_id, actor_id, actor_handle, actor_name, actor_color,
+    type, message, video_id, comment_id, poster_url
+  )
+  values (
+    v_owner,
+    new.user_id,
+    coalesce(p_rec.handle, '@creator'),
+    coalesce(p_rec.display_name, 'Creator'),
+    coalesce(p_rec.avatar_color, '#2B3344'),
+    'comment',
+    'commented: "' || left(new.text, 80) || '"',
+    new.video_id,
+    new.id,
+    v_poster
+  );
+  return new;
+end;
+$$;
+
+drop trigger if exists on_comment_notify on public.comments;
+create trigger on_comment_notify
+  after insert on public.comments
+  for each row execute function public.notify_on_comment();
+
+create or replace function public.notify_on_repost()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_owner uuid;
+  v_poster text;
+  p_rec record;
+begin
+  select user_id, poster_url into v_owner, v_poster
+    from public.videos where id = new.video_id;
+
+  if v_owner is null or v_owner = new.user_id then
+    return new;
+  end if;
+
+  select handle, display_name, avatar_color into p_rec
+    from public.profiles where id = new.user_id;
+
+  insert into public.notifications (
+    recipient_id, actor_id, actor_handle, actor_name, actor_color,
+    type, message, video_id, poster_url
+  )
+  values (
+    v_owner,
+    new.user_id,
+    coalesce(p_rec.handle, '@creator'),
+    coalesce(p_rec.display_name, 'Creator'),
+    coalesce(p_rec.avatar_color, '#2B3344'),
+    'repost',
+    'reposted your video',
+    new.video_id,
+    v_poster
+  );
+  return new;
+end;
+$$;
+
+drop trigger if exists on_repost_notify on public.reposts;
+create trigger on_repost_notify
+  after insert on public.reposts
+  for each row execute function public.notify_on_repost();
+
+create or replace function public.notify_on_follow()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  p_rec record;
+begin
+  if new.following_id = new.follower_id then
+    return new;
+  end if;
+
+  select handle, display_name, avatar_color into p_rec
+    from public.profiles where id = new.follower_id;
+
+  insert into public.notifications (
+    recipient_id, actor_id, actor_handle, actor_name, actor_color,
+    type, message
+  )
+  values (
+    new.following_id,
+    new.follower_id,
+    coalesce(p_rec.handle, '@creator'),
+    coalesce(p_rec.display_name, 'Creator'),
+    coalesce(p_rec.avatar_color, '#2B3344'),
+    'follow',
+    'started following you'
+  );
+  return new;
+end;
+$$;
+
+drop trigger if exists on_follow_notify on public.follows;
+create trigger on_follow_notify
+  after insert on public.follows
+  for each row execute function public.notify_on_follow();
+
+create or replace function public.notify_on_direct_message()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  p_rec record;
+  snippet text;
+begin
+  if new.recipient_id = new.sender_id then
+    return new;
+  end if;
+
+  select handle, display_name, avatar_color into p_rec
+    from public.profiles where id = new.sender_id;
+
+  if new.shared_video is not null then
+    snippet := 'sent you a video';
+  else
+    snippet := 'sent you a message: "' || left(coalesce(nullif(trim(new.text), ''), 'New message'), 70) || '"';
+  end if;
+
+  insert into public.notifications (
+    recipient_id, actor_id, actor_handle, actor_name, actor_color,
+    type, message, thread_key
+  )
+  values (
+    new.recipient_id,
+    new.sender_id,
+    coalesce(p_rec.handle, '@creator'),
+    coalesce(p_rec.display_name, 'Creator'),
+    coalesce(p_rec.avatar_color, '#2B3344'),
+    'message',
+    snippet,
+    new.thread_key
+  );
+  return new;
+end;
+$$;
+
+drop trigger if exists on_dm_notify on public.direct_messages;
+create trigger on_dm_notify
+  after insert on public.direct_messages
+  for each row execute function public.notify_on_direct_message();
 
 -- Enable Supabase Realtime publications safely
 do $$
@@ -445,8 +748,13 @@ begin
   alter publication supabase_realtime add table public.direct_messages;
 exception when duplicate_object then null;
 end $$;
+do $$
+begin
+  alter publication supabase_realtime add table public.notifications;
+exception when duplicate_object then null;
+end $$;
 
--- 8. STORAGE BUCKET FOR VIDEOS
+-- 9. STORAGE BUCKET FOR VIDEOS
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (
   'videos',

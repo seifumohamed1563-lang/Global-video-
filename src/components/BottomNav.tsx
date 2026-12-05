@@ -95,8 +95,11 @@ function NavButton({ label, active, onClick, icon, badgeCount }: NavButtonProps)
       <span className="relative">
         {icon}
         {typeof badgeCount === 'number' && badgeCount > 0 && (
-          <span className="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#FF2E54] text-white text-[10px] font-semibold tabular-nums flex items-center justify-center leading-none">
-            {badgeCount > 9 ? '9+' : badgeCount}
+          <span
+            aria-label={`${badgeCount} unread notifications`}
+            className="absolute -top-1.5 -right-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#FF0050] text-white text-[10px] font-bold tabular-nums flex items-center justify-center leading-none shadow-[0_0_10px_rgba(255,0,80,0.65)] ring-2 ring-black"
+          >
+            {badgeCount > 99 ? '99+' : badgeCount}
           </span>
         )}
       </span>

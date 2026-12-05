@@ -33,7 +33,21 @@ import {
   sortVideosByTrending,
 } from './data/seedVideos';
 import { supabase } from './lib/supabase';
-import { getOrCreateGuestProfile } from './services/guestSession';
+import {
+  getGuestActivity,
+  getOrCreateGuestProfile,
+  recordGuestBookmark,
+  recordGuestFollow,
+  recordGuestLike,
+  recordGuestRepost,
+  recordGuestVideoUpload,
+} from './services/guestSession';
+import {
+  getBrowserPushStatus,
+  requestBrowserPushPermission,
+  triggerBrowserPushNotification,
+  type BrowserPushStatus,
+} from './services/pushNotifications';
 import {
   realtimeClient,
   type ChatBroadcastPayload,
@@ -45,8 +59,11 @@ import {
   fetchRemoteVideos,
   fetchUserDirectMessages,
   fetchUserFollows,
+  fetchUserNotifications,
   fetchVideoById,
+  linkGuestActivityToAccount,
   makePairThreadKey,
+  markNotificationsRead,
   persistComment,
   persistDirectMessage,
   persistFollowToggle,
@@ -88,15 +105,26 @@ function formatClockNow(): string {
 }
 
 export default function App() {
-  const [videos, setVideos] = useState<VideoItem[]>(() =>
-    sortVideosByTrending(SEED_VIDEOS)
-  );
+  const [videos, setVideos] = useState<VideoItem[]>(() => {
+    const act = getGuestActivity();
+    const liked = new Set(act.likedVideoIds);
+    const reposted = new Set(act.repostedVideoIds);
+    const bookmarked = new Set(act.bookmarkedVideoIds);
+    const hydrated = SEED_VIDEOS.map((v) => ({
+      ...v,
+      likedByMe: v.likedByMe || liked.has(v.id),
+      repostedByMe: v.repostedByMe || reposted.has(v.id),
+      bookmarkedByMe: v.bookmarkedByMe || bookmarked.has(v.id),
+    }));
+    return sortVideosByTrending(hydrated);
+  });
   const [authUser, setAuthUser] = useState<SupabaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<Creator | null>(() =>
     getOrCreateGuestProfile()
   );
   const [directoryCreators, setDirectoryCreators] = useState<Creator[]>([]);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'signup' | 'login'>('signup');
   const [authReason, setAuthReason] = useState<string | null>(null);
 
   const [activeNav, setActiveNav] = useState<BottomNavTab>('home');
@@ -104,10 +132,15 @@ export default function App() {
   const [activeIndex, setActiveIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(true);
 
-  const [followedCreatorIds, setFollowedCreatorIds] = useState<string[]>([
-    SEED_CREATORS.music.id,
-  ]);
+  const [followedCreatorIds, setFollowedCreatorIds] = useState<string[]>(() =>
+    Array.from(
+      new Set([SEED_CREATORS.music.id, ...getGuestActivity().followedCreatorIds])
+    )
+  );
   const [commentsVideoId, setCommentsVideoId] = useState<string | null>(null);
+  const [highlightCommentId, setHighlightCommentId] = useState<string | null>(
+    null
+  );
   const [shareVideo, setShareVideo] = useState<VideoItem | null>(null);
   const [inspectedCreator, setInspectedCreator] = useState<Creator | null>(null);
   const [discoverInitialQuery, setDiscoverInitialQuery] = useState('');
@@ -121,11 +154,19 @@ export default function App() {
     DEFAULT_LIVE_CHAT_THREAD,
     ...SEED_THREADS,
   ]);
+  const [pushStatus, setPushStatus] = useState<BrowserPushStatus>(() =>
+    getBrowserPushStatus()
+  );
+  const [liveBannerNotif, setLiveBannerNotif] =
+    useState<InboxNotification | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
   const toastTimeoutRef = useRef<number | null>(null);
+  const liveBannerTimerRef = useRef<number | null>(null);
   const handledDeepLinkRef = useRef<string | null>(null);
+  const linkedAccountIdsRef = useRef<Set<string>>(new Set());
+  const openNotificationRef = useRef<(n: InboxNotification) => void>(() => {});
   const activeIdentityRef = useRef<{
     id: string;
     handle: string;
@@ -177,7 +218,38 @@ export default function App() {
       if (toastTimeoutRef.current) {
         window.clearTimeout(toastTimeoutRef.current);
       }
+      if (liveBannerTimerRef.current) {
+        window.clearTimeout(liveBannerTimerRef.current);
+      }
     };
+  }, []);
+
+  const pushIncomingNotification = useCallback((item: InboxNotification) => {
+    let added = false;
+    setNotifications((prev) => {
+      if (prev.some((n) => n.id === item.id)) {
+        return prev;
+      }
+      added = true;
+      return [item, ...prev].slice(0, 100);
+    });
+
+    if (added) {
+      setLiveBannerNotif(item);
+      if (liveBannerTimerRef.current) {
+        window.clearTimeout(liveBannerTimerRef.current);
+      }
+      liveBannerTimerRef.current = window.setTimeout(() => {
+        setLiveBannerNotif(null);
+      }, 4500);
+
+      triggerBrowserPushNotification({
+        title: `${item.actorName || item.actorHandle} · Global Video`,
+        body: item.message,
+        tag: item.id,
+        onClick: () => openNotificationRef.current(item),
+      });
+    }
   }, []);
 
   const mergeIncomingChatMessage = useCallback(
@@ -367,9 +439,15 @@ export default function App() {
       onChatMessage: (payload) => {
         mergeIncomingChatMessage(payload);
       },
+      onNotification: (recipientId, notif) => {
+        const me = activeIdentityRef.current;
+        if (recipientId !== me.id || notif.actorId === me.id) return;
+        pushIncomingNotification(notif);
+      },
     });
 
     const unsubscribeSupabase = subscribeToSupabaseRealtime({
+      currentUserId: authUser?.id ?? null,
       onVideoCountsUpdated: (row) => {
         setVideos((prev) =>
           prev.map((v) =>
@@ -435,15 +513,25 @@ export default function App() {
           sharedVideo: row.sharedVideo,
         });
       },
+      onNotificationInserted: (notif) => {
+        const me = activeIdentityRef.current;
+        if (notif.actorId === me.id) return;
+        pushIncomingNotification(notif);
+      },
     });
 
     return () => {
       realtimeClient.disconnect();
       unsubscribeSupabase();
     };
-  }, [mergeIncomingChatMessage, directoryCreators]);
+  }, [
+    mergeIncomingChatMessage,
+    directoryCreators,
+    authUser?.id,
+    pushIncomingNotification,
+  ]);
 
-  // Load Supabase session + remote trending videos + directory + DM history
+  // Load Supabase session + remote trending videos + directory + notifications + DM history
   useEffect(() => {
     let active = true;
 
@@ -453,18 +541,40 @@ export default function App() {
       try {
         let profile: Creator | null = null;
         if (user) {
+          if (!user.is_anonymous && !linkedAccountIdsRef.current.has(user.id)) {
+            linkedAccountIdsRef.current.add(user.id);
+            const priorGuest = getOrCreateGuestProfile();
+            const { linkedLikes, linkedVideos } =
+              await linkGuestActivityToAccount({
+                user,
+                guestProfile: priorGuest,
+              });
+            if (active && (linkedLikes > 0 || linkedVideos > 0)) {
+              showToast('Guest likes and videos linked to your account');
+            }
+          }
+
           profile = await ensureUserProfile(user);
-          if (active) setUserProfile(profile);
+          if (active && profile) {
+            setUserProfile({ ...profile, isRegistered: !user.is_anonymous });
+          }
         } else if (active) {
           setUserProfile(getOrCreateGuestProfile());
         }
 
-        const [{ videos: remoteVideos }, creatorsList, remoteFollows] =
-          await Promise.all([
-            fetchRemoteVideos(user?.id),
-            fetchCreatorDirectory(user?.id),
-            user ? fetchUserFollows(user.id) : Promise.resolve<string[]>([]),
-          ]);
+        const [
+          { videos: remoteVideos },
+          creatorsList,
+          remoteFollows,
+          remoteNotifs,
+        ] = await Promise.all([
+          fetchRemoteVideos(user?.id),
+          fetchCreatorDirectory(user?.id),
+          user ? fetchUserFollows(user.id) : Promise.resolve<string[]>([]),
+          user
+            ? fetchUserNotifications(user.id)
+            : Promise.resolve<InboxNotification[]>([]),
+        ]);
         if (!active) return;
 
         setDirectoryCreators(creatorsList);
@@ -473,6 +583,21 @@ export default function App() {
             Array.from(new Set([...prev, ...remoteFollows]))
           );
         }
+        if (remoteNotifs.length > 0) {
+          setNotifications((prev) => {
+            const seen = new Set(remoteNotifs.map((n) => n.id));
+            return [
+              ...remoteNotifs,
+              ...prev.filter((n) => !seen.has(n.id) && !n.id.startsWith('notif-')),
+            ];
+          });
+        }
+
+        const guestAct = getGuestActivity();
+        const guestLiked = new Set(guestAct.likedVideoIds);
+        const guestReposted = new Set(guestAct.repostedVideoIds);
+        const guestBookmarked = new Set(guestAct.bookmarkedVideoIds);
+
         setVideos((prev) => {
           const remoteIds = new Set(remoteVideos.map((rv) => rv.id));
           const localAndLive = prev.filter(
@@ -480,7 +605,23 @@ export default function App() {
               (!v.isRemote || v.id.startsWith('vid-live-')) &&
               !remoteIds.has(v.id)
           );
-          return sortVideosByTrending([...remoteVideos, ...localAndLive]);
+          const merged = sortVideosByTrending([
+            ...remoteVideos,
+            ...localAndLive,
+          ]);
+          return merged.map((v) => ({
+            ...v,
+            likedByMe: v.likedByMe || guestLiked.has(v.id),
+            repostedByMe: v.repostedByMe || guestReposted.has(v.id),
+            bookmarkedByMe: v.bookmarkedByMe || guestBookmarked.has(v.id),
+            creator:
+              user &&
+              profile &&
+              v.creator.id.startsWith('guest-') &&
+              v.isUserUpload
+                ? profile
+                : v.creator,
+          }));
         });
 
         if (user) {
@@ -652,10 +793,14 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [videos, directoryCreators, userProfile, authUser?.id, handleJumpToVideo]);
 
-  const openAuthModal = useCallback((reason?: string) => {
-    setAuthReason(reason ?? null);
-    setAuthModalOpen(true);
-  }, []);
+  const openAuthModal = useCallback(
+    (reason?: string, mode: 'signup' | 'login' = 'signup') => {
+      setAuthReason(reason ?? null);
+      setAuthModalMode(mode);
+      setAuthModalOpen(true);
+    },
+    []
+  );
 
   const handleSignOut = async () => {
     await supabase.auth.signOut();
@@ -778,7 +923,21 @@ export default function App() {
           : v
       )
     );
-    realtimeClient.emitLike(videoId, delta);
+    const activeCreator = userProfile ?? getOrCreateGuestProfile();
+    realtimeClient.emitLike(videoId, delta, {
+      actor: {
+        id: authUser?.id ?? activeCreator.id,
+        handle: activeCreator.handle,
+        displayName: activeCreator.displayName,
+        avatarColor: activeCreator.avatarColor,
+      },
+      targetOwnerId: target.creator.id,
+      posterUrl: target.posterUrl,
+    });
+
+    if (!authUser || authUser.is_anonymous) {
+      recordGuestLike(videoId, nextLiked);
+    }
 
     if (target.isRemote && authUser && UUID_REGEX.test(videoId)) {
       await persistLikeToggle(videoId, authUser.id, nextLiked).catch(() => {});
@@ -800,7 +959,21 @@ export default function App() {
           : v
       )
     );
-    realtimeClient.emitLike(videoId, 1);
+    const activeCreator = userProfile ?? getOrCreateGuestProfile();
+    realtimeClient.emitLike(videoId, 1, {
+      actor: {
+        id: authUser?.id ?? activeCreator.id,
+        handle: activeCreator.handle,
+        displayName: activeCreator.displayName,
+        avatarColor: activeCreator.avatarColor,
+      },
+      targetOwnerId: target.creator.id,
+      posterUrl: target.posterUrl,
+    });
+
+    if (!authUser || authUser.is_anonymous) {
+      recordGuestLike(videoId, true);
+    }
 
     if (target.isRemote && authUser && UUID_REGEX.test(videoId)) {
       await persistLikeToggle(videoId, authUser.id, true).catch(() => {});
@@ -820,6 +993,7 @@ export default function App() {
         };
       })
     );
+    recordGuestBookmark(videoId, savedNow);
     showToast(savedNow ? 'Saved to your bookmarks' : 'Removed from bookmarks');
   };
 
@@ -841,7 +1015,19 @@ export default function App() {
       )
     );
     const activeCreator = userProfile ?? getOrCreateGuestProfile();
-    realtimeClient.emitRepost(videoId, delta, activeCreator.handle);
+    realtimeClient.emitRepost(videoId, delta, activeCreator.handle, {
+      actor: {
+        id: authUser?.id ?? activeCreator.id,
+        handle: activeCreator.handle,
+        displayName: activeCreator.displayName,
+        avatarColor: activeCreator.avatarColor,
+      },
+      targetOwnerId: target.creator.id,
+      posterUrl: target.posterUrl,
+    });
+    if (!authUser || authUser.is_anonymous) {
+      recordGuestRepost(videoId, nextReposted);
+    }
     showToast(
       nextReposted ? 'Reposted to your followers' : 'Removed repost'
     );
@@ -866,6 +1052,23 @@ export default function App() {
     );
     showToast(shouldFollow ? 'Following creator' : 'Unfollowed creator');
 
+    const activeCreator = userProfile ?? getOrCreateGuestProfile();
+    if (shouldFollow) {
+      realtimeClient.emitFollow(
+        {
+          id: authUser?.id ?? activeCreator.id,
+          handle: activeCreator.handle,
+          displayName: activeCreator.displayName,
+          avatarColor: activeCreator.avatarColor,
+        },
+        creatorId
+      );
+    }
+
+    if (!authUser || authUser.is_anonymous) {
+      recordGuestFollow(creatorId, shouldFollow);
+    }
+
     if (authUser && creatorId !== authUser.id) {
       await persistFollowToggle(authUser.id, creatorId, shouldFollow).catch(
         () => {}
@@ -878,6 +1081,12 @@ export default function App() {
     if (!target) return;
 
     const activeCreator = userProfile ?? getOrCreateGuestProfile();
+    const actorMeta = {
+      id: authUser?.id ?? activeCreator.id,
+      handle: activeCreator.handle,
+      displayName: activeCreator.displayName,
+      avatarColor: activeCreator.avatarColor,
+    };
 
     if (target.isRemote && authUser && UUID_REGEX.test(videoId)) {
       const { comment } = await persistComment(
@@ -898,7 +1107,11 @@ export default function App() {
             };
           })
         );
-        realtimeClient.emitComment(videoId, comment);
+        realtimeClient.emitComment(videoId, comment, {
+          actor: actorMeta,
+          targetOwnerId: target.creator.id,
+          posterUrl: target.posterUrl,
+        });
         return;
       }
     }
@@ -924,7 +1137,11 @@ export default function App() {
         };
       })
     );
-    realtimeClient.emitComment(videoId, newComment);
+    realtimeClient.emitComment(videoId, newComment, {
+      actor: actorMeta,
+      targetOwnerId: target.creator.id,
+      posterUrl: target.posterUrl,
+    });
   };
 
   const handleToggleCommentLike = (videoId: string, commentId: string) => {
@@ -948,10 +1165,21 @@ export default function App() {
   };
 
   const handleShareComplete = (videoId: string, label: string) => {
+    const target = videos.find((v) => v.id === videoId);
+    const activeCreator = userProfile ?? getOrCreateGuestProfile();
     setVideos((prev) =>
       prev.map((v) => (v.id === videoId ? { ...v, shares: v.shares + 1 } : v))
     );
-    realtimeClient.emitShare(videoId);
+    realtimeClient.emitShare(videoId, {
+      actor: {
+        id: authUser?.id ?? activeCreator.id,
+        handle: activeCreator.handle,
+        displayName: activeCreator.displayName,
+        avatarColor: activeCreator.avatarColor,
+      },
+      targetOwnerId: target?.creator.id,
+      posterUrl: target?.posterUrl,
+    });
     if (UUID_REGEX.test(videoId)) {
       persistShareIncrement(videoId);
     }
@@ -1084,6 +1312,9 @@ export default function App() {
       newVideo,
       ...prev.filter((v) => v.id !== newVideo.id),
     ]);
+    if (!authUser || authUser.is_anonymous) {
+      recordGuestVideoUpload(newVideo);
+    }
     realtimeClient.emitVideoPublished(newVideo);
     setActiveCategory('For You');
     setActiveNav('home');
@@ -1099,8 +1330,107 @@ export default function App() {
   const handleMarkAllRead = () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
     setThreads((prev) => prev.map((t) => ({ ...t, unread: false })));
-    showToast('Inbox marked as read');
+    if (authUser) {
+      markNotificationsRead(authUser.id);
+    }
+    showToast('Notifications & inbox marked as read');
   };
+
+  const handleRequestPushAlerts = async () => {
+    const next = await requestBrowserPushPermission();
+    setPushStatus(next);
+    if (next === 'granted') {
+      showToast('Push notifications enabled');
+    } else if (next === 'denied') {
+      showToast('Browser notifications blocked in settings');
+    }
+  };
+
+  const handleOpenNotification = useCallback(
+    (item: InboxNotification) => {
+      setLiveBannerNotif(null);
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === item.id ? { ...n, unread: false } : n))
+      );
+      if (authUser) {
+        markNotificationsRead(authUser.id, item.id);
+      }
+
+      if (item.type === 'message' || item.threadId) {
+        const matchedThread = threads.find(
+          (t) =>
+            (item.threadId && t.id === item.threadId) ||
+            (item.actorId && t.recipientId === item.actorId) ||
+            t.creatorHandle.toLowerCase() === item.actorHandle.toLowerCase()
+        );
+        const targetThreadId =
+          matchedThread?.id ??
+          ensureThreadForCreator({
+            id: item.actorId || `notif-actor-${item.actorHandle}`,
+            handle: item.actorHandle,
+            displayName: item.actorName || item.actorHandle,
+            bio: '',
+            avatarColor: item.actorColor || '#2B3344',
+            verified: false,
+            followers: 0,
+            following: 0,
+          });
+        setInboxOpenThreadId(targetThreadId);
+        setActiveNav('inbox');
+        return;
+      }
+
+      if (item.type === 'follow') {
+        const candidate =
+          directoryCreators.find(
+            (c) =>
+              (item.actorId && c.id === item.actorId) ||
+              c.handle.toLowerCase() === item.actorHandle.toLowerCase()
+          ) ??
+          Object.values(SEED_CREATORS).find(
+            (c) => c.handle.toLowerCase() === item.actorHandle.toLowerCase()
+          ) ??
+          videos.find(
+            (v) =>
+              (item.actorId && v.creator.id === item.actorId) ||
+              v.creator.handle.toLowerCase() === item.actorHandle.toLowerCase()
+          )?.creator ?? {
+            id: item.actorId || `creator-${item.actorHandle}`,
+            handle: item.actorHandle,
+            displayName: item.actorName || item.actorHandle,
+            bio: 'Global Video creator',
+            avatarColor: item.actorColor || '#2B3344',
+            verified: false,
+            followers: 0,
+            following: 0,
+          };
+        setInspectedCreator(candidate);
+        return;
+      }
+
+      if (item.videoId) {
+        handleJumpToVideo(item.videoId);
+        if (item.type === 'comment' || item.type === 'mention') {
+          setHighlightCommentId(item.commentId ?? null);
+          setCommentsVideoId(item.videoId);
+        } else {
+          setHighlightCommentId(null);
+        }
+      }
+    },
+    [
+      authUser,
+      directoryCreators,
+      ensureThreadForCreator,
+      handleJumpToVideo,
+      threads,
+      videos,
+    ]
+  );
+
+  useEffect(() => {
+    openNotificationRef.current = handleOpenNotification;
+  }, [handleOpenNotification]);
 
   const handleSendMessage = (threadId: string, text: string) => {
     const me = activeIdentityRef.current;
@@ -1251,29 +1581,48 @@ export default function App() {
           {(() => {
             const activeSidebarProfile =
               userProfile ?? getOrCreateGuestProfile();
+            const isSignedAccount =
+              Boolean(authUser && !authUser.is_anonymous) ||
+              Boolean(activeSidebarProfile.isRegistered);
             return (
-              <button
-                type="button"
-                onClick={() => setActiveNav('profile')}
-                className="w-full px-2 py-2 rounded-xl hover:bg-white/5 flex items-center gap-2.5 transition-colors text-left"
-              >
-                <CreatorAvatar
-                  name={activeSidebarProfile.displayName}
-                  handle={activeSidebarProfile.handle}
-                  avatarUrl={activeSidebarProfile.avatarUrl}
-                  color={activeSidebarProfile.avatarColor}
-                  size="sm"
-                />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-white truncate">
-                    {activeSidebarProfile.fullName ||
-                      activeSidebarProfile.displayName}
+              <div className="space-y-2">
+                {!isSignedAccount && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openAuthModal(
+                        'Save likes and videos permanently in 1 tap.',
+                        'signup'
+                      )
+                    }
+                    className="w-full h-10 px-3 rounded-xl bg-gradient-to-r from-[#FF0050] to-[#FF2E54] hover:opacity-95 text-white text-xs font-semibold flex items-center justify-center transition-opacity"
+                  >
+                    Quick Sign Up / Google
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveNav('profile')}
+                  className="w-full px-2 py-2 rounded-xl hover:bg-white/5 flex items-center gap-2.5 transition-colors text-left"
+                >
+                  <CreatorAvatar
+                    name={activeSidebarProfile.displayName}
+                    handle={activeSidebarProfile.handle}
+                    avatarUrl={activeSidebarProfile.avatarUrl}
+                    color={activeSidebarProfile.avatarColor}
+                    size="sm"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white truncate">
+                      {activeSidebarProfile.fullName ||
+                        activeSidebarProfile.displayName}
+                    </div>
+                    <div className="text-[11px] text-white/50 truncate">
+                      {activeSidebarProfile.handle}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-white/50 truncate">
-                    {activeSidebarProfile.handle}
-                  </div>
-                </div>
-              </button>
+                </button>
+              </div>
             );
           })()}
         </div>
@@ -1397,6 +1746,7 @@ export default function App() {
                 <CommentsContent
                   video={activeVideo}
                   currentProfile={userProfile}
+                  highlightCommentId={highlightCommentId}
                   onAddComment={handleAddComment}
                   onToggleCommentLike={handleToggleCommentLike}
                 />
@@ -1428,8 +1778,11 @@ export default function App() {
             threads={threads}
             contacts={directoryCreators}
             initialThreadId={inboxOpenThreadId}
+            pushStatus={pushStatus}
+            onRequestPushPermission={handleRequestPushAlerts}
             onClearInitialThread={() => setInboxOpenThreadId(null)}
             onMarkAllRead={handleMarkAllRead}
+            onOpenNotification={handleOpenNotification}
             onSelectVideo={handleJumpToVideo}
             onSendMessage={handleSendMessage}
             onStartThreadWithCreator={ensureThreadForCreator}
@@ -1476,7 +1829,11 @@ export default function App() {
         <CommentsSheet
           video={commentsSheetVideo}
           currentProfile={userProfile}
-          onClose={() => setCommentsVideoId(null)}
+          highlightCommentId={highlightCommentId}
+          onClose={() => {
+            setCommentsVideoId(null);
+            setHighlightCommentId(null);
+          }}
           onAddComment={handleAddComment}
           onToggleCommentLike={handleToggleCommentLike}
         />
@@ -1514,12 +1871,24 @@ export default function App() {
       {/* Auth Modal */}
       <AuthModal
         open={authModalOpen}
+        initialMode={authModalMode}
         reasonMessage={authReason}
         onClose={() => {
           setAuthModalOpen(false);
           setAuthReason(null);
         }}
         onAuthSuccess={(msg, options) => {
+          if (options?.localProfile) {
+            const lp = options.localProfile;
+            setUserProfile(lp);
+            setVideos((prev) =>
+              prev.map((v) =>
+                v.creator.id === lp.id || v.isUserUpload
+                  ? { ...v, creator: lp }
+                  : v
+              )
+            );
+          }
           if (options?.redirectToFeed) {
             setCommentsVideoId(null);
             setShareVideo(null);
@@ -1539,6 +1908,33 @@ export default function App() {
 
       {/* Offline Status Indicator */}
       <OfflineIndicator />
+
+      {/* Live Interactive Notification Banner */}
+      {liveBannerNotif && (
+        <button
+          type="button"
+          onClick={() => handleOpenNotification(liveBannerNotif)}
+          className="fixed top-14 lg:top-4 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,360px)] p-3 rounded-2xl bg-[#11131A]/95 backdrop-blur-xl border border-white/15 shadow-2xl flex items-center gap-3 text-left hover:bg-[#171A24] transition-colors"
+        >
+          <CreatorAvatar
+            name={liveBannerNotif.actorName}
+            handle={liveBannerNotif.actorHandle}
+            color={liveBannerNotif.actorColor}
+            size="sm"
+          />
+          <div className="flex-1 min-w-0">
+            <div className="text-xs font-semibold text-white truncate">
+              {liveBannerNotif.actorName || liveBannerNotif.actorHandle}
+            </div>
+            <div className="text-[11px] text-white/75 truncate">
+              {liveBannerNotif.message}
+            </div>
+          </div>
+          <span className="text-[11px] font-semibold text-[#00F2EA] shrink-0">
+            Open
+          </span>
+        </button>
+      )}
 
       {/* Ephemeral Toast Notification */}
       {toastMessage && (
