@@ -138,6 +138,10 @@ export function UploadView({
           onPublishVideo(remoteRes.video);
           return;
         }
+        if (remoteRes.error) {
+          setErrorMsg(remoteRes.error);
+          return;
+        }
       }
 
       const guestRes = await uploadGuestVideoToServer({
@@ -154,8 +158,12 @@ export function UploadView({
         return;
       }
       onPublishVideo(guestRes.video);
-    } catch {
-      setErrorMsg('Could not upload video. Please try another clip.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Could not upload video. Please try another clip.'
+      );
     } finally {
       setUploading(false);
     }

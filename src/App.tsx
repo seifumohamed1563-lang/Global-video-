@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
   Compass,
@@ -8,6 +9,7 @@ import {
   MessageSquare,
   Plus,
   Radio,
+  RotateCcw,
   User,
   X,
 } from 'lucide-react';
@@ -185,6 +187,7 @@ export default function App() {
   const [liveBannerNotif, setLiveBannerNotif] =
     useState<InboxNotification | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [feedError, setFeedError] = useState<string | null>(null);
 
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
   const toastTimeoutRef = useRef<number | null>(null);
@@ -606,6 +609,13 @@ export default function App() {
 
     const unsubscribeSupabase = subscribeToSupabaseRealtime({
       currentUserId: authUser?.id ?? null,
+      onVideoInserted: (video) => {
+        setVideos((prev) =>
+          prev.some((v) => v.id === video.id || v.videoUrl === video.videoUrl)
+            ? prev
+            : sortVideosByTrending([video, ...prev])
+        );
+      },
       onVideoCountsUpdated: (row) => {
         setVideos((prev) =>
           prev.map((v) =>
@@ -743,7 +753,7 @@ export default function App() {
         }
 
         const [
-          { videos: remoteVideos },
+          { videos: remoteVideos, error: remoteVideosError },
           creatorsList,
           remoteFollows,
           remoteNotifs,
@@ -757,6 +767,7 @@ export default function App() {
         ]);
         if (!active) return;
 
+        setFeedError(remoteVideosError);
         setDirectoryCreators(creatorsList);
         if (remoteFollows.length > 0) {
           setFollowedCreatorIds((prev) =>
@@ -844,8 +855,14 @@ export default function App() {
             });
           });
         }
-      } catch {
-        // Keep seeded feed playable if network is temporarily unavailable
+      } catch (err) {
+        if (active) {
+          setFeedError(
+            err instanceof Error
+              ? `Supabase connection error: ${err.message}`
+              : 'Could not reach Supabase to load videos.'
+          );
+        }
       }
     };
 
@@ -1001,7 +1018,9 @@ export default function App() {
       feedScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
     }
     try {
-      const { videos: remoteVideos } = await fetchRemoteVideos(authUser?.id);
+      const { videos: remoteVideos, error: remoteError } =
+        await fetchRemoteVideos(authUser?.id);
+      setFeedError(remoteError);
       setVideos((prev) => {
         const remoteIds = new Set(remoteVideos.map((rv) => rv.id));
         const localAndLive = prev.filter(
@@ -1011,8 +1030,12 @@ export default function App() {
         );
         return sortVideosByTrending([...remoteVideos, ...localAndLive]);
       });
-    } catch {
-      // Keep current ranked feed
+    } catch (err) {
+      setFeedError(
+        err instanceof Error
+          ? `Failed to refresh videos: ${err.message}`
+          : 'Failed to refresh videos from Supabase.'
+      );
     }
     showToast('For You updated with trending videos');
   }, [authUser?.id, showToast]);
@@ -1023,7 +1046,8 @@ export default function App() {
     if (category === 'For You') {
       setVideos((prev) => sortVideosByTrending(prev));
       fetchRemoteVideos(authUser?.id)
-        .then(({ videos: remoteVideos }) => {
+        .then(({ videos: remoteVideos, error: remoteError }) => {
+          setFeedError(remoteError);
           setVideos((prev) => {
             const remoteIds = new Set(remoteVideos.map((rv) => rv.id));
             const localAndLive = prev.filter(
@@ -1034,7 +1058,13 @@ export default function App() {
             return sortVideosByTrending([...remoteVideos, ...localAndLive]);
           });
         })
-        .catch(() => {});
+        .catch((err) => {
+          setFeedError(
+            err instanceof Error
+              ? err.message
+              : 'Could not load videos from Supabase.'
+          );
+        });
     }
     if (feedScrollRef.current) {
       feedScrollRef.current.scrollTo({ top: 0, behavior: 'auto' });
@@ -1055,6 +1085,42 @@ export default function App() {
       setActiveIndex(nextIndex);
     }
   };
+
+  // Reliable scroll-to-play detection via IntersectionObserver across touch, wheel & resize
+  useEffect(() => {
+    if (activeNav !== 'home') return;
+    const container = feedScrollRef.current;
+    if (!container || typeof IntersectionObserver === 'undefined') return;
+
+    const slides = container.querySelectorAll<HTMLElement>(
+      '[data-video-slide-index]'
+    );
+    if (slides.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let bestIdx: number | null = null;
+        let bestRatio = 0;
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio > bestRatio) {
+            const raw = entry.target.getAttribute('data-video-slide-index');
+            const parsed = raw !== null ? Number(raw) : NaN;
+            if (Number.isFinite(parsed)) {
+              bestRatio = entry.intersectionRatio;
+              bestIdx = parsed;
+            }
+          }
+        }
+        if (bestIdx !== null && bestRatio >= 0.55) {
+          setActiveIndex((prev) => (prev !== bestIdx ? bestIdx! : prev));
+        }
+      },
+      { root: container, threshold: [0.55, 0.75, 0.9] }
+    );
+
+    slides.forEach((slide) => observer.observe(slide));
+    return () => observer.disconnect();
+  }, [activeNav, filteredFeedVideos]);
 
   const scrollToIndex = useCallback(
     (index: number) => {
@@ -1955,6 +2021,7 @@ export default function App() {
                     filteredFeedVideos.map((video, idx) => (
                       <VideoCard
                         key={video.id}
+                        slideIndex={idx}
                         video={video}
                         isActive={idx === activeIndex && activeNav === 'home'}
                         isMuted={isMuted}
@@ -2242,6 +2309,38 @@ export default function App() {
             onClick={() => setLiveBannerNotif(null)}
             aria-label="Dismiss notification banner"
             className="w-8 h-8 rounded-full text-white/45 hover:text-white hover:bg-white/10 flex items-center justify-center shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* On-screen Supabase Error Banner */}
+      {feedError && (
+        <div
+          role="alert"
+          className="fixed top-14 lg:top-4 left-1/2 -translate-x-1/2 z-50 w-[min(94vw,440px)] rounded-2xl bg-[#1C1116]/95 backdrop-blur-xl border border-[#FF2E54]/45 shadow-[0_14px_40px_rgba(0,0,0,0.8)] px-3.5 py-2.5 flex items-center gap-2.5"
+        >
+          <AlertTriangle className="w-4 h-4 text-[#FF2E54] shrink-0" />
+          <div className="flex-1 min-w-0">
+            <div className="text-[11px] font-bold text-[#FF6B84] uppercase tracking-wide">
+              Supabase Feed Error
+            </div>
+            <p className="text-xs text-white/90 break-words">{feedError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleRefreshTrending()}
+            className="h-8 px-2.5 rounded-lg bg-[#FF2E54] hover:bg-[#e82449] text-white text-[11px] font-semibold flex items-center gap-1 shrink-0 transition-colors"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Retry</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setFeedError(null)}
+            aria-label="Dismiss error"
+            className="w-7 h-7 rounded-full text-white/50 hover:text-white hover:bg-white/10 flex items-center justify-center shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>

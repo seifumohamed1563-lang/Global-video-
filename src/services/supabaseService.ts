@@ -388,23 +388,114 @@ function hydrateVideoRows(
 export async function fetchRemoteVideos(currentUserId?: string): Promise<{
   videos: VideoItem[];
   schemaReady: boolean;
+  error: string | null;
 }> {
   try {
-    const { data: videoRows, error: videosErr } = await supabase
-      .from('videos')
-      .select('*, profiles (*)')
-      .order('created_at', { ascending: false })
-      .limit(50);
+    const fetchVideosTableRows = async () => {
+      const ordered = await supabase
+        .from('Videos')
+        .select('*')
+        .order('id', { ascending: false })
+        .limit(50);
 
-    if (videosErr) {
+      if (!ordered.error) {
+        return ordered;
+      }
+
+      // Fallback in case the table has no orderable `id` or column mismatch
+      return supabase.from('Videos').select('*').limit(50);
+    };
+
+    const [
+      { data: videoRows, error: videosErr },
+      { data: legacyRows, error: legacyErr },
+    ] = await Promise.all([
+      supabase
+        .from('videos')
+        .select('*, profiles (*)')
+        .order('created_at', { ascending: false })
+        .limit(50),
+      fetchVideosTableRows(),
+    ]);
+
+    const errorParts: string[] = [];
+    if (legacyErr) {
+      errorParts.push(`Videos table: ${legacyErr.message}`);
+    }
+    if (videosErr && videosErr.code !== '42P01' && videosErr.code !== 'PGRST205') {
+      errorParts.push(`videos table: ${videosErr.message}`);
+    }
+
+    if (videosErr && legacyErr) {
       const missingSchema =
-        videosErr.code === '42P01' || videosErr.code === 'PGRST205';
-      return { videos: [], schemaReady: !missingSchema };
+        (videosErr.code === '42P01' || videosErr.code === 'PGRST205') &&
+        (legacyErr.code === '42P01' || legacyErr.code === 'PGRST205');
+      return {
+        videos: [],
+        schemaReady: !missingSchema,
+        error: errorParts.join(' | ') || videosErr.message,
+      };
     }
 
     const rows = (videoRows ?? []) as VideoRowWithRelations[];
+    const extraLegacyVideos: VideoItem[] = (
+      (legacyRows ?? []) as Array<{
+        id?: string | number;
+        video_url?: string | null;
+        created_at?: string;
+        caption?: string | null;
+      }>
+    )
+      .filter(
+        (lr) =>
+          Boolean(isSafeMediaUrl(lr.video_url)) &&
+          !rows.some((r) => r.video_url === lr.video_url)
+      )
+      .map((lr, idx) => {
+        const syntheticIso =
+          lr.created_at || new Date(Date.now() - idx * 1000).toISOString();
+        return {
+          id: `legacy-${lr.id ?? idx}`,
+          videoUrl: isSafeMediaUrl(lr.video_url),
+          posterUrl: '',
+          creator: {
+            id: 'community-uploader',
+            handle: '@community',
+            displayName: 'Global Creator',
+            bio: 'Shared via Global Video',
+            avatarColor: '#2B3344',
+            verified: false,
+            followers: 0,
+            following: 0,
+          },
+          caption: lr.caption?.trim() || 'Uploaded to Global Video',
+          hashtags: ['globalvideo'],
+          categories: ['Entertainment'],
+          audioTitle: 'Original Sound — Global Creator',
+          postedAt: lr.created_at
+            ? formatRelativeTime(lr.created_at)
+            : 'Recently',
+          createdAtIso: syntheticIso,
+          likes: 0,
+          commentsCount: 0,
+          bookmarks: 0,
+          shares: 0,
+          reposts: 0,
+          likedByMe: false,
+          bookmarkedByMe: false,
+          repostedByMe: false,
+          comments: [],
+          isUserUpload: false,
+          isRemote: true,
+        };
+      });
+
     if (rows.length === 0) {
-      return { videos: [], schemaReady: true };
+      return {
+        videos: extraLegacyVideos,
+        schemaReady: true,
+        error: errorParts.length > 0 ? errorParts.join(' | ') : null,
+      };
     }
 
     const videoIds = rows.map((r) => r.id);
@@ -463,9 +554,20 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
       repostedSet,
       currentUserId
     );
-    return { videos: hydrated, schemaReady: true };
-  } catch {
-    return { videos: [], schemaReady: false };
+    return {
+      videos: [...extraLegacyVideos, ...hydrated],
+      schemaReady: true,
+      error: errorParts.length > 0 ? errorParts.join(' | ') : null,
+    };
+  } catch (err) {
+    return {
+      videos: [],
+      schemaReady: false,
+      error:
+        err instanceof Error
+          ? `Failed to fetch Supabase videos: ${err.message}`
+          : 'Failed to fetch Supabase videos.',
+    };
   }
 }
 
@@ -627,12 +729,49 @@ export async function uploadVideoToSupabase(params: {
       .select('*, profiles (*)')
       .single();
 
-    if (insertErr || !insertedRow) {
+    // Also save into the `Videos` table so both tables stay synced
+    const { data: legacyInserted, error: legacyInsertErr } = await supabase
+      .from('Videos')
+      .insert([{ video_url: publicVideoUrl }])
+      .select('*')
+      .maybeSingle();
+
+    if ((insertErr || !insertedRow) && legacyInsertErr) {
       return {
         video: null,
-        error: insertErr
-          ? `Could not publish video record: ${insertErr.message}`
-          : 'Failed to save video metadata.',
+        error: `Database insert error: ${
+          insertErr?.message || legacyInsertErr.message
+        }`,
+      };
+    }
+
+    if (insertErr || !insertedRow) {
+      const legacyId = (legacyInserted as { id?: string | number } | null)?.id;
+      return {
+        video: {
+          id: `legacy-${legacyId ?? Date.now()}`,
+          videoUrl: publicVideoUrl,
+          posterUrl: '',
+          creator,
+          caption,
+          hashtags,
+          categories: [category],
+          audioTitle,
+          postedAt: 'Just now',
+          createdAtIso: new Date().toISOString(),
+          likes: 0,
+          commentsCount: 0,
+          bookmarks: 0,
+          shares: 0,
+          reposts: 0,
+          likedByMe: false,
+          bookmarkedByMe: false,
+          repostedByMe: false,
+          comments: [],
+          isUserUpload: true,
+          isRemote: true,
+        },
+        error: null,
       };
     }
 
@@ -667,10 +806,13 @@ export async function uploadVideoToSupabase(params: {
       },
       error: null,
     };
-  } catch {
+  } catch (err) {
     return {
       video: null,
-      error: 'Network error while uploading video. Please try again.',
+      error:
+        err instanceof Error
+          ? `Upload failed: ${err.message}`
+          : 'Network error while uploading video. Please try again.',
     };
   }
 }
@@ -1219,6 +1361,7 @@ export async function linkGuestActivityToAccount(params: {
 
 export function subscribeToSupabaseRealtime(callbacks: {
   currentUserId?: string | null;
+  onVideoInserted?: (video: VideoItem) => void;
   onVideoCountsUpdated?: (payload: {
     id: string;
     likes_count: number;
@@ -1249,6 +1392,66 @@ export function subscribeToSupabaseRealtime(callbacks: {
   try {
     const channel = supabase
       .channel('global-video-realtime')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'Videos' },
+        (payload) => {
+          const row = payload.new as {
+            id?: string | number;
+            video_url?: string | null;
+            created_at?: string;
+          };
+          const safeUrl = isSafeMediaUrl(row?.video_url);
+          if (!safeUrl) return;
+          callbacks.onVideoInserted?.({
+            id: `legacy-${row.id ?? Date.now()}`,
+            videoUrl: safeUrl,
+            posterUrl: '',
+            creator: {
+              id: 'community-uploader',
+              handle: '@community',
+              displayName: 'Global Creator',
+              bio: 'Shared via Global Video',
+              avatarColor: '#2B3344',
+              verified: false,
+              followers: 0,
+              following: 0,
+            },
+            caption: 'Uploaded to Global Video',
+            hashtags: ['globalvideo'],
+            categories: ['Entertainment'],
+            audioTitle: 'Original Sound — Global Creator',
+            postedAt: 'Just now',
+            createdAtIso: row.created_at ?? new Date().toISOString(),
+            likes: 0,
+            commentsCount: 0,
+            bookmarks: 0,
+            shares: 0,
+            reposts: 0,
+            likedByMe: false,
+            bookmarkedByMe: false,
+            repostedByMe: false,
+            comments: [],
+            isUserUpload: false,
+            isRemote: true,
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'videos' },
+        async (payload) => {
+          const r = payload.new as { id?: string };
+          if (!r?.id) return;
+          const full = await fetchVideoById(
+            r.id,
+            callbacks.currentUserId ?? undefined
+          );
+          if (full) {
+            callbacks.onVideoInserted?.(full);
+          }
+        }
+      )
       .on(
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'videos' },

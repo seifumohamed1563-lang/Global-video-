@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertTriangle,
   Bookmark,
   Check,
   Download,
@@ -11,6 +12,7 @@ import {
   Play,
   Plus,
   Repeat2,
+  RotateCcw,
   Share2,
   Volume2,
   VolumeX,
@@ -21,6 +23,7 @@ import { CreatorAvatar } from './CreatorAvatar';
 
 interface VideoCardProps {
   video: VideoItem;
+  slideIndex?: number;
   isActive: boolean;
   isMuted: boolean;
   isFollowing: boolean;
@@ -54,6 +57,7 @@ interface FloatingHeart {
 
 export function VideoCard({
   video,
+  slideIndex,
   isActive,
   isMuted,
   isFollowing,
@@ -75,6 +79,7 @@ export function VideoCard({
   const [isPaused, setIsPaused] = useState(false);
   const [progress, setProgress] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [videoError, setVideoError] = useState<string | null>(null);
   const [captionExpanded, setCaptionExpanded] = useState(false);
   const [muteFeedback, setMuteFeedback] = useState<'muted' | 'unmuted' | null>(null);
   const [heartBursts, setHeartBursts] = useState<HeartBurst[]>([]);
@@ -96,6 +101,24 @@ export function VideoCard({
     }, 950);
   };
 
+  const attemptPlay = () => {
+    const el = videoRef.current;
+    if (!el || !video.videoUrl) return;
+    el.muted = isMuted;
+    const playPromise = el.play();
+    if (playPromise !== undefined) {
+      playPromise.catch(() => {
+        // Fallback to muted autoplay if browser blocks unmuted autoplay
+        el.muted = true;
+        el.play().catch(() => {});
+      });
+    }
+  };
+
+  useEffect(() => {
+    setVideoError(null);
+  }, [video.videoUrl]);
+
   // Auto-play / pause based on active slide state
   useEffect(() => {
     const el = videoRef.current;
@@ -103,21 +126,14 @@ export function VideoCard({
 
     if (isActive) {
       setIsPaused(false);
-      el.muted = isMuted;
-      const playPromise = el.play();
-      if (playPromise !== undefined) {
-        playPromise.catch(() => {
-          // Fallback to muted autoplay if browser blocks unmuted autoplay
-          el.muted = true;
-          el.play().catch(() => {});
-        });
-      }
+      attemptPlay();
     } else {
       el.pause();
       el.currentTime = 0;
       setProgress(0);
     }
-  }, [isActive]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive, video.videoUrl]);
 
   // Sync mute state immediately on the active video element
   useEffect(() => {
@@ -213,6 +229,7 @@ export function VideoCard({
 
   return (
     <article
+      data-video-slide-index={slideIndex}
       className="relative w-full h-full snap-start snap-always overflow-hidden bg-black select-none"
       aria-label={`Video by ${video.creator.displayName}`}
     >
@@ -227,8 +244,62 @@ export function VideoCard({
         preload={isActive ? 'auto' : 'metadata'}
         onTimeUpdate={handleTimeUpdate}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+        onCanPlay={() => {
+          setVideoError(null);
+          if (isActive && !isPaused && videoRef.current?.paused) {
+            attemptPlay();
+          }
+        }}
+        onError={(e) => {
+          const mediaErr = e.currentTarget.error;
+          const reason =
+            mediaErr?.code === 1
+              ? 'Video playback aborted.'
+              : mediaErr?.code === 2
+              ? 'Network error loading video.'
+              : mediaErr?.code === 3
+              ? 'Video decoding failed.'
+              : mediaErr?.code === 4
+              ? 'Video format or URL is unreachable.'
+              : 'Unable to play this video.';
+          setVideoError(reason);
+        }}
         className="absolute inset-0 w-full h-full object-cover"
       />
+
+      {videoError && (
+        <div
+          role="alert"
+          className="absolute inset-0 z-30 flex items-center justify-center p-6 bg-black/80 backdrop-blur-sm"
+        >
+          <div className="max-w-xs w-full rounded-2xl bg-[#12151E] border border-[#FF2E54]/40 p-4 text-center space-y-3 shadow-2xl">
+            <AlertTriangle className="w-7 h-7 text-[#FF2E54] mx-auto" />
+            <div className="text-sm font-semibold text-white">
+              Video Playback Error
+            </div>
+            <p className="text-xs text-white/75 break-words">{videoError}</p>
+            <p className="text-[11px] text-white/45 break-all line-clamp-2">
+              {video.videoUrl}
+            </p>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setVideoError(null);
+                const el = videoRef.current;
+                if (el) {
+                  el.load();
+                  attemptPlay();
+                }
+              }}
+              className="w-full h-10 rounded-xl bg-[#FF2E54] hover:bg-[#e82449] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Retry Playback</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Top & bottom contrast scrims */}
       <div
