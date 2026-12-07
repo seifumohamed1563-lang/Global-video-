@@ -1,10 +1,16 @@
 import { useRef, useState } from 'react';
-import { Check, Film, Loader2, Music2, Radio, Upload, X } from 'lucide-react';
-import { CATEGORY_TABS, CURRENT_USER } from '../data/seedVideos';
 import {
-  uploadGuestVideoToServer,
-  uploadVideoToSupabase,
-} from '../services/supabaseService';
+  AlertTriangle,
+  Check,
+  Film,
+  Loader2,
+  Music2,
+  Radio,
+  Upload,
+  X,
+} from 'lucide-react';
+import { CATEGORY_TABS, CURRENT_USER } from '../data/seedVideos';
+import { uploadVideoToSupabase } from '../services/supabaseService';
 import type { CategoryTab, Creator, VideoItem } from '../types';
 
 type UploadCategory = Exclude<CategoryTab, 'For You'>;
@@ -124,40 +130,22 @@ export function UploadView({
         });
       }
 
-      if (authUserId) {
-        const remoteRes = await uploadVideoToSupabase({
-          file: fileToUpload,
-          userId: authUserId,
-          creator: activeCreator,
-          caption: cleanedCaption,
-          hashtags: tags,
-          category,
-          audioTitle: trackTitle,
-        });
-        if (remoteRes.video) {
-          onPublishVideo(remoteRes.video);
-          return;
-        }
-        if (remoteRes.error) {
-          setErrorMsg(remoteRes.error);
-          return;
-        }
-      }
-
-      const guestRes = await uploadGuestVideoToServer({
+      const remoteRes = await uploadVideoToSupabase({
         file: fileToUpload,
+        userId: authUserId ?? '',
         creator: activeCreator,
         caption: cleanedCaption,
         hashtags: tags,
         category,
         audioTitle: trackTitle,
       });
-
-      if (guestRes.error || !guestRes.video) {
-        setErrorMsg(guestRes.error ?? 'Failed to upload video.');
+      if (remoteRes.error || !remoteRes.video) {
+        setErrorMsg(
+          remoteRes.error ?? 'Failed to upload video or insert into "Videos".'
+        );
         return;
       }
-      onPublishVideo(guestRes.video);
+      onPublishVideo(remoteRes.video);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -374,12 +362,18 @@ export function UploadView({
             </div>
 
             {errorMsg && (
-              <p
+              <div
                 role="alert"
-                className="text-xs text-[#FF2E54] bg-[#FF2E54]/10 border border-[#FF2E54]/25 rounded-xl px-3.5 py-2.5"
+                className="flex items-start gap-2.5 text-xs text-white bg-[#2A1017] border border-[#FF2E54]/60 rounded-xl px-3.5 py-3 shadow-lg"
               >
-                {errorMsg}
-              </p>
+                <AlertTriangle className="w-4 h-4 text-[#FF2E54] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="font-bold text-[#FF6B84] mb-0.5">
+                    Upload Error
+                  </div>
+                  <div className="break-words text-white/90">{errorMsg}</div>
+                </div>
+              </div>
             )}
 
             <div className="pt-2 flex items-center gap-3">

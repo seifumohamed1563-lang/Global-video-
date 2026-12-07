@@ -2319,7 +2319,7 @@ export default function App() {
       {feedError && (
         <div
           role="alert"
-          className="fixed top-14 lg:top-4 left-1/2 -translate-x-1/2 z-50 w-[min(94vw,440px)] rounded-2xl bg-[#1C1116]/95 backdrop-blur-xl border border-[#FF2E54]/45 shadow-[0_14px_40px_rgba(0,0,0,0.8)] px-3.5 py-2.5 flex items-center gap-2.5"
+          className="fixed top-14 lg:top-4 left-1/2 -translate-x-1/2 z-[60] w-[min(94vw,440px)] rounded-2xl bg-[#1C1116]/95 backdrop-blur-xl border border-[#FF2E54]/45 shadow-[0_14px_40px_rgba(0,0,0,0.8)] px-3.5 py-2.5 flex items-center gap-2.5"
         >
           <AlertTriangle className="w-4 h-4 text-[#FF2E54] shrink-0" />
           <div className="flex-1 min-w-0">

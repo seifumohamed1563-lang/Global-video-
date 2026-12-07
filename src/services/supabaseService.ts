@@ -394,7 +394,7 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
     const fetchVideosTableRows = async () => {
       const ordered = await supabase
         .from('Videos')
-        .select('*')
+        .select('id, video_url')
         .order('id', { ascending: false })
         .limit(50);
 
@@ -402,7 +402,16 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
         return ordered;
       }
 
-      // Fallback in case the table has no orderable `id` or column mismatch
+      const fallbackSelectAll = await supabase
+        .from('Videos')
+        .select('*')
+        .order('id', { ascending: false })
+        .limit(50);
+
+      if (!fallbackSelectAll.error) {
+        return fallbackSelectAll;
+      }
+
       return supabase.from('Videos').select('*').limit(50);
     };
 
@@ -420,10 +429,10 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
 
     const errorParts: string[] = [];
     if (legacyErr) {
-      errorParts.push(`Videos table: ${legacyErr.message}`);
+      errorParts.push(`"Videos" table error: ${legacyErr.message}`);
     }
     if (videosErr && videosErr.code !== '42P01' && videosErr.code !== 'PGRST205') {
-      errorParts.push(`videos table: ${videosErr.message}`);
+      errorParts.push(`"videos" table error: ${videosErr.message}`);
     }
 
     if (videosErr && legacyErr) {
@@ -433,12 +442,82 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
       return {
         videos: [],
         schemaReady: !missingSchema,
-        error: errorParts.join(' | ') || videosErr.message,
+        error: errorParts.join(' | ') || legacyErr.message || videosErr.message,
       };
     }
 
     const rows = (videoRows ?? []) as VideoRowWithRelations[];
-    const extraLegacyVideos: VideoItem[] = (
+    const rowsByUrl = new Map<string, VideoRowWithRelations>();
+    rows.forEach((r) => {
+      if (r.video_url && !rowsByUrl.has(r.video_url)) {
+        rowsByUrl.set(r.video_url, r);
+      }
+    });
+
+    let commentsByVideo = new Map<string, CommentItem[]>();
+    let likedSet = new Set<string>();
+    let repostedSet = new Set<string>();
+
+    if (rows.length > 0) {
+      const videoIds = rows.map((r) => r.id);
+      const { data: commentRows } = await supabase
+        .from('comments')
+        .select('*, profiles (*)')
+        .in('video_id', videoIds)
+        .order('created_at', { ascending: false });
+
+      if (currentUserId) {
+        const [{ data: likeRows }, { data: repostRows }] = await Promise.all([
+          supabase
+            .from('likes')
+            .select('video_id')
+            .eq('user_id', currentUserId)
+            .in('video_id', videoIds),
+          supabase
+            .from('reposts')
+            .select('video_id')
+            .eq('user_id', currentUserId)
+            .in('video_id', videoIds),
+        ]);
+        likedSet = new Set(
+          (likeRows ?? []).map((l: { video_id: string }) => l.video_id)
+        );
+        repostedSet = new Set(
+          (repostRows ?? []).map((r: { video_id: string }) => r.video_id)
+        );
+      }
+
+      ((commentRows ?? []) as CommentRowWithProfile[]).forEach((c) => {
+        const profile = c.profiles;
+        const item: CommentItem = {
+          id: c.id,
+          authorHandle: profile?.handle ?? '@user',
+          authorName: profile?.display_name ?? 'Creator',
+          authorColor: profile?.avatar_color ?? '#2B3344',
+          text: c.text,
+          createdAt: formatRelativeTime(c.created_at),
+          likes: c.likes_count ?? 0,
+          likedByMe: false,
+        };
+        const existing = commentsByVideo.get(c.video_id) ?? [];
+        existing.push(item);
+        commentsByVideo.set(c.video_id, existing);
+      });
+    }
+
+    const hydratedById = new Map<string, VideoItem>();
+    hydrateVideoRows(
+      rows,
+      commentsByVideo,
+      likedSet,
+      repostedSet,
+      currentUserId
+    ).forEach((item) => {
+      hydratedById.set(item.id, item);
+    });
+
+    const seenUrls = new Set<string>();
+    const videosTableItems: VideoItem[] = (
       (legacyRows ?? []) as Array<{
         id?: string | number;
         video_url?: string | null;
@@ -446,17 +525,28 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
         caption?: string | null;
       }>
     )
-      .filter(
-        (lr) =>
-          Boolean(isSafeMediaUrl(lr.video_url)) &&
-          !rows.some((r) => r.video_url === lr.video_url)
-      )
+      .filter((lr) => {
+        const safe = isSafeMediaUrl(lr.video_url);
+        if (!safe || seenUrls.has(safe)) return false;
+        seenUrls.add(safe);
+        return true;
+      })
       .map((lr, idx) => {
-        const syntheticIso =
-          lr.created_at || new Date(Date.now() - idx * 1000).toISOString();
+        const safeUrl = isSafeMediaUrl(lr.video_url);
+        const matchedRow = rowsByUrl.get(safeUrl);
+        const matchedItem = matchedRow ? hydratedById.get(matchedRow.id) : undefined;
+        const freshIso = new Date(Date.now() - idx * 1000).toISOString();
+
+        if (matchedItem) {
+          return {
+            ...matchedItem,
+            createdAtIso: matchedItem.createdAtIso || freshIso,
+          };
+        }
+
         return {
           id: `legacy-${lr.id ?? idx}`,
-          videoUrl: isSafeMediaUrl(lr.video_url),
+          videoUrl: safeUrl,
           posterUrl: '',
           creator: {
             id: 'community-uploader',
@@ -475,7 +565,7 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
           postedAt: lr.created_at
             ? formatRelativeTime(lr.created_at)
             : 'Recently',
-          createdAtIso: syntheticIso,
+          createdAtIso: lr.created_at || freshIso,
           likes: 0,
           commentsCount: 0,
           bookmarks: 0,
@@ -490,72 +580,12 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
         };
       });
 
-    if (rows.length === 0) {
-      return {
-        videos: extraLegacyVideos,
-        schemaReady: true,
-        error: errorParts.length > 0 ? errorParts.join(' | ') : null,
-      };
-    }
-
-    const videoIds = rows.map((r) => r.id);
-
-    const { data: commentRows } = await supabase
-      .from('comments')
-      .select('*, profiles (*)')
-      .in('video_id', videoIds)
-      .order('created_at', { ascending: false });
-
-    let likedSet = new Set<string>();
-    let repostedSet = new Set<string>();
-    if (currentUserId) {
-      const [{ data: likeRows }, { data: repostRows }] = await Promise.all([
-        supabase
-          .from('likes')
-          .select('video_id')
-          .eq('user_id', currentUserId)
-          .in('video_id', videoIds),
-        supabase
-          .from('reposts')
-          .select('video_id')
-          .eq('user_id', currentUserId)
-          .in('video_id', videoIds),
-      ]);
-      likedSet = new Set(
-        (likeRows ?? []).map((l: { video_id: string }) => l.video_id)
-      );
-      repostedSet = new Set(
-        (repostRows ?? []).map((r: { video_id: string }) => r.video_id)
-      );
-    }
-
-    const commentsByVideo = new Map<string, CommentItem[]>();
-    ((commentRows ?? []) as CommentRowWithProfile[]).forEach((c) => {
-      const profile = c.profiles;
-      const item: CommentItem = {
-        id: c.id,
-        authorHandle: profile?.handle ?? '@user',
-        authorName: profile?.display_name ?? 'Creator',
-        authorColor: profile?.avatar_color ?? '#2B3344',
-        text: c.text,
-        createdAt: formatRelativeTime(c.created_at),
-        likes: c.likes_count ?? 0,
-        likedByMe: false,
-      };
-      const existing = commentsByVideo.get(c.video_id) ?? [];
-      existing.push(item);
-      commentsByVideo.set(c.video_id, existing);
-    });
-
-    const hydrated = hydrateVideoRows(
-      rows,
-      commentsByVideo,
-      likedSet,
-      repostedSet,
-      currentUserId
+    const remainingHydrated = Array.from(hydratedById.values()).filter(
+      (item) => !seenUrls.has(item.videoUrl)
     );
+
     return {
-      videos: [...extraLegacyVideos, ...hydrated],
+      videos: [...videosTableItems, ...remainingHydrated],
       schemaReady: true,
       error: errorParts.length > 0 ? errorParts.join(' | ') : null,
     };
@@ -565,8 +595,8 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
       schemaReady: false,
       error:
         err instanceof Error
-          ? `Failed to fetch Supabase videos: ${err.message}`
-          : 'Failed to fetch Supabase videos.',
+          ? `Failed to load videos from Supabase: ${err.message}`
+          : 'Failed to load videos from Supabase.',
     };
   }
 }
@@ -678,27 +708,47 @@ export async function uploadVideoToSupabase(params: {
     };
   }
 
-  const filePath = `${userId}/${Date.now()}_${Math.random()
+  const cleanPrefix = userId ? `${userId}/` : '';
+  const filePath = `${cleanPrefix}${Date.now()}_${Math.random()
     .toString(36)
     .slice(2, 8)}.${ext}`;
 
   try {
-    const {
+    let {
       data: { user: authUser },
     } = await supabase.auth.getUser();
+
     if (!authUser) {
-      return {
-        video: null,
-        error: 'Your session has expired. Please log in again to upload.',
-      };
+      const anonRes = await supabase.auth
+        .signInAnonymously({
+          options: {
+            data: {
+              full_name: creator.displayName,
+              display_name: creator.displayName,
+              handle: creator.handle,
+            },
+          },
+        })
+        .catch(() => null);
+      authUser = anonRes?.data?.user ?? null;
     }
 
-    // Guarantee profile row exists before inserting into videos (foreign key)
-    await ensureUserProfile(authUser);
+    const resolvedUserId =
+      authUser?.id || (UUID_REGEX.test(userId) ? userId : '');
+
+    if (authUser) {
+      await ensureUserProfile(authUser).catch(() => {});
+    }
+
+    const storagePath = resolvedUserId
+      ? `${resolvedUserId}/${Date.now()}_${Math.random()
+          .toString(36)
+          .slice(2, 8)}.${ext}`
+      : filePath;
 
     const { error: uploadErr } = await supabase.storage
       .from('videos')
-      .upload(filePath, file, {
+      .upload(storagePath, file, {
         contentType: resolvedMime,
         upsert: false,
       });
@@ -706,92 +756,60 @@ export async function uploadVideoToSupabase(params: {
     if (uploadErr) {
       return {
         video: null,
-        error: `Storage upload failed: ${uploadErr.message}`,
+        error: `Upload error ("videos" bucket): ${uploadErr.message}`,
       };
     }
 
     const { data: publicUrlData } = supabase.storage
       .from('videos')
-      .getPublicUrl(filePath);
+      .getPublicUrl(storagePath);
 
     const publicVideoUrl = publicUrlData.publicUrl;
 
-    const { data: insertedRow, error: insertErr } = await supabase
-      .from('videos')
-      .insert({
-        user_id: userId,
-        video_url: publicVideoUrl,
-        caption,
-        hashtags,
-        category,
-        audio_title: audioTitle,
-      })
-      .select('*, profiles (*)')
-      .single();
-
-    // Also save into the `Videos` table so both tables stay synced
-    const { data: legacyInserted, error: legacyInsertErr } = await supabase
+    const { error: videosTableErr } = await supabase
       .from('Videos')
-      .insert([{ video_url: publicVideoUrl }])
-      .select('*')
-      .maybeSingle();
+      .insert([{ video_url: publicVideoUrl }]);
 
-    if ((insertErr || !insertedRow) && legacyInsertErr) {
+    if (videosTableErr) {
       return {
         video: null,
-        error: `Database insert error: ${
-          insertErr?.message || legacyInsertErr.message
-        }`,
+        error: `Database insert error ("Videos" table): ${videosTableErr.message}`,
       };
     }
 
-    if (insertErr || !insertedRow) {
-      const legacyId = (legacyInserted as { id?: string | number } | null)?.id;
-      return {
-        video: {
-          id: `legacy-${legacyId ?? Date.now()}`,
-          videoUrl: publicVideoUrl,
-          posterUrl: '',
-          creator,
+    let insertedRow: VideoRowWithRelations | null = null;
+    if (resolvedUserId) {
+      const { data: metaRow } = await supabase
+        .from('videos')
+        .insert({
+          user_id: resolvedUserId,
+          video_url: publicVideoUrl,
           caption,
           hashtags,
-          categories: [category],
-          audioTitle,
-          postedAt: 'Just now',
-          createdAtIso: new Date().toISOString(),
-          likes: 0,
-          commentsCount: 0,
-          bookmarks: 0,
-          shares: 0,
-          reposts: 0,
-          likedByMe: false,
-          bookmarkedByMe: false,
-          repostedByMe: false,
-          comments: [],
-          isUserUpload: true,
-          isRemote: true,
-        },
-        error: null,
-      };
+          category,
+          audio_title: audioTitle,
+        })
+        .select('*, profiles (*)')
+        .maybeSingle();
+      insertedRow = (metaRow as VideoRowWithRelations | null) ?? null;
     }
 
-    const row = insertedRow as VideoRowWithRelations;
-    const hydratedCreator = row.profiles
-      ? mapProfileRowToCreator(row.profiles)
+    const hydratedCreator = insertedRow?.profiles
+      ? mapProfileRowToCreator(insertedRow.profiles)
       : creator;
 
     return {
       video: {
-        id: row.id,
+        id: insertedRow?.id ?? `legacy-${Date.now()}`,
         videoUrl: publicVideoUrl,
         posterUrl: '',
         creator: hydratedCreator,
-        caption: row.caption,
-        hashtags: row.hashtags ?? hashtags,
-        categories: [row.category],
-        audioTitle: row.audio_title,
+        caption: insertedRow?.caption ?? caption,
+        hashtags: insertedRow?.hashtags ?? hashtags,
+        categories: [insertedRow?.category ?? category],
+        audioTitle: insertedRow?.audio_title ?? audioTitle,
         postedAt: 'Just now',
-        createdAtIso: row.created_at,
+        createdAtIso: insertedRow?.created_at ?? new Date().toISOString(),
         likes: 0,
         commentsCount: 0,
         bookmarks: 0,
