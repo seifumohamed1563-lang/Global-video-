@@ -37,6 +37,7 @@ export interface ProfileRow {
 interface VideoRowWithRelations {
   id: string;
   user_id: string;
+  username?: string | null;
   video_url: string;
   poster_url: string | null;
   caption: string;
@@ -359,10 +360,17 @@ function hydrateVideoRows(
 
       const videoComments = commentsByVideo.get(r.id) ?? [];
 
+      const resolvedUsername =
+        (typeof r.username === 'string' && r.username.trim()) ||
+        r.profiles?.full_name?.trim() ||
+        r.profiles?.display_name?.trim() ||
+        'User';
+
       return {
         id: r.id,
         videoUrl: isSafeMediaUrl(r.video_url),
         posterUrl: isSafeMediaUrl(r.poster_url),
+        username: resolvedUsername,
         creator,
         caption: r.caption,
         hashtags: Array.isArray(r.hashtags) ? r.hashtags : [],
@@ -394,7 +402,7 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
     const fetchVideosTableRows = async () => {
       const ordered = await supabase
         .from('Videos')
-        .select('id, video_url')
+        .select('id, video_url, username')
         .order('id', { ascending: false })
         .limit(50);
 
@@ -521,6 +529,7 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
       (legacyRows ?? []) as Array<{
         id?: string | number;
         video_url?: string | null;
+        username?: string | null;
         created_at?: string;
         caption?: string | null;
       }>
@@ -536,10 +545,15 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
         const matchedRow = rowsByUrl.get(safeUrl);
         const matchedItem = matchedRow ? hydratedById.get(matchedRow.id) : undefined;
         const freshIso = new Date(Date.now() - idx * 1000).toISOString();
+        const rowUsername =
+          (typeof lr.username === 'string' && lr.username.trim()) ||
+          matchedItem?.username ||
+          'User';
 
         if (matchedItem) {
           return {
             ...matchedItem,
+            username: rowUsername,
             createdAtIso: matchedItem.createdAtIso || freshIso,
           };
         }
@@ -548,10 +562,11 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
           id: `legacy-${lr.id ?? idx}`,
           videoUrl: safeUrl,
           posterUrl: '',
+          username: rowUsername,
           creator: {
             id: 'community-uploader',
             handle: '@community',
-            displayName: 'Global Creator',
+            displayName: rowUsername,
             bio: 'Shared via Global Video',
             avatarColor: '#2B3344',
             verified: false,
@@ -561,7 +576,7 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
           caption: lr.caption?.trim() || 'Uploaded to Global Video',
           hashtags: ['globalvideo'],
           categories: ['Entertainment'],
-          audioTitle: 'Original Sound — Global Creator',
+          audioTitle: `Original Sound — ${rowUsername}`,
           postedAt: lr.created_at
             ? formatRelativeTime(lr.created_at)
             : 'Recently',
@@ -766,9 +781,16 @@ export async function uploadVideoToSupabase(params: {
 
     const publicVideoUrl = publicUrlData.publicUrl;
 
+    const fullName =
+      typeof authUser?.user_metadata?.full_name === 'string'
+        ? authUser.user_metadata.full_name.trim()
+        : '';
+    const emailName = authUser?.email ? authUser.email.split('@')[0]?.trim() : '';
+    const resolvedUsername = fullName || emailName || 'User';
+
     const { error: videosTableErr } = await supabase
       .from('Videos')
-      .insert([{ video_url: publicVideoUrl }]);
+      .insert([{ video_url: publicVideoUrl, username: resolvedUsername }]);
 
     if (videosTableErr) {
       return {
@@ -779,11 +801,12 @@ export async function uploadVideoToSupabase(params: {
 
     let insertedRow: VideoRowWithRelations | null = null;
     if (resolvedUserId) {
-      const { data: metaRow } = await supabase
+      const { data: metaRow, error: metaErr } = await supabase
         .from('videos')
         .insert({
           user_id: resolvedUserId,
           video_url: publicVideoUrl,
+          username: resolvedUsername,
           caption,
           hashtags,
           category,
@@ -791,7 +814,25 @@ export async function uploadVideoToSupabase(params: {
         })
         .select('*, profiles (*)')
         .maybeSingle();
-      insertedRow = (metaRow as VideoRowWithRelations | null) ?? null;
+
+      if (!metaErr && metaRow) {
+        insertedRow = metaRow as VideoRowWithRelations;
+      } else if (metaErr) {
+        // Fallback if `videos` table does not yet have a `username` column
+        const { data: fallbackRow } = await supabase
+          .from('videos')
+          .insert({
+            user_id: resolvedUserId,
+            video_url: publicVideoUrl,
+            caption,
+            hashtags,
+            category,
+            audio_title: audioTitle,
+          })
+          .select('*, profiles (*)')
+          .maybeSingle();
+        insertedRow = (fallbackRow as VideoRowWithRelations | null) ?? null;
+      }
     }
 
     const hydratedCreator = insertedRow?.profiles
@@ -803,6 +844,7 @@ export async function uploadVideoToSupabase(params: {
         id: insertedRow?.id ?? `legacy-${Date.now()}`,
         videoUrl: publicVideoUrl,
         posterUrl: '',
+        username: resolvedUsername,
         creator: hydratedCreator,
         caption: insertedRow?.caption ?? caption,
         hashtags: insertedRow?.hashtags ?? hashtags,
@@ -1417,18 +1459,22 @@ export function subscribeToSupabaseRealtime(callbacks: {
           const row = payload.new as {
             id?: string | number;
             video_url?: string | null;
+            username?: string | null;
             created_at?: string;
           };
           const safeUrl = isSafeMediaUrl(row?.video_url);
           if (!safeUrl) return;
+          const rowUsername =
+            (typeof row.username === 'string' && row.username.trim()) || 'User';
           callbacks.onVideoInserted?.({
             id: `legacy-${row.id ?? Date.now()}`,
             videoUrl: safeUrl,
             posterUrl: '',
+            username: rowUsername,
             creator: {
               id: 'community-uploader',
               handle: '@community',
-              displayName: 'Global Creator',
+              displayName: rowUsername,
               bio: 'Shared via Global Video',
               avatarColor: '#2B3344',
               verified: false,
@@ -1438,7 +1484,7 @@ export function subscribeToSupabaseRealtime(callbacks: {
             caption: 'Uploaded to Global Video',
             hashtags: ['globalvideo'],
             categories: ['Entertainment'],
-            audioTitle: 'Original Sound — Global Creator',
+            audioTitle: `Original Sound — ${rowUsername}`,
             postedAt: 'Just now',
             createdAtIso: row.created_at ?? new Date().toISOString(),
             likes: 0,

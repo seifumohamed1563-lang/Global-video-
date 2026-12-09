@@ -661,7 +661,9 @@ export function VideoCard({
             }}
             className="text-[15px] font-display font-bold text-white tracking-tight hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF2E54] rounded"
           >
-            {video.creator.handle}
+            {video.isRemote
+              ? video.username || 'User'
+              : video.username || video.creator.handle}
           </button>
           <span className="text-xs text-white/65 flex items-center gap-1.5">
             <span aria-hidden="true">·</span>

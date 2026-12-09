@@ -42,6 +42,7 @@ export interface VideoItem {
   id: string;
   videoUrl: string;
   posterUrl: string;
+  username?: string;
   creator: Creator;
   caption: string;
   hashtags: string[];
