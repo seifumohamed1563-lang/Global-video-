@@ -321,6 +321,61 @@ export async function updateUserProfile(
   }
 }
 
+export async function uploadProfileAvatarToSupabase(
+  file: File,
+  userId: string
+): Promise<{ publicUrl: string | null; error: string | null }> {
+  const isImageExt = /\.(png|jpe?g|webp|gif|avif|heic|heif)$/i.test(file.name);
+  if (!file.type.startsWith('image/') && !isImageExt) {
+    return {
+      publicUrl: null,
+      error: 'Please choose a valid image file (PNG, JPG, WebP, or GIF).',
+    };
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    return {
+      publicUrl: null,
+      error: 'Profile image must be under 10 MB.',
+    };
+  }
+
+  const ext =
+    file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+  const filePath = `${userId}/${Date.now()}_${Math.random()
+    .toString(36)
+    .slice(2, 8)}.${ext}`;
+
+  try {
+    const { error: uploadErr } = await supabase.storage
+      .from('avatars')
+      .upload(filePath, file, {
+        contentType: file.type || 'image/jpeg',
+        upsert: true,
+      });
+
+    if (uploadErr) {
+      return {
+        publicUrl: null,
+        error: `Avatar upload failed ("avatars" bucket): ${uploadErr.message}`,
+      };
+    }
+
+    const { data } = supabase.storage.from('avatars').getPublicUrl(filePath);
+    return {
+      publicUrl: data?.publicUrl || null,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      publicUrl: null,
+      error:
+        err instanceof Error
+          ? `Avatar upload failed: ${err.message}`
+          : 'Network error while uploading avatar.',
+    };
+  }
+}
+
 export async function fetchCreatorDirectory(
   excludeUserId?: string
 ): Promise<Creator[]> {
@@ -804,9 +859,9 @@ export async function uploadVideoToSupabase(params: {
     const resolvedUserId =
       authUser?.id || (UUID_REGEX.test(userId) ? userId : '');
 
-    if (authUser) {
-      await ensureUserProfile(authUser).catch(() => {});
-    }
+    const ensuredProfile = authUser
+      ? await ensureUserProfile(authUser).catch(() => null)
+      : null;
 
     const storagePath = resolvedUserId
       ? `${resolvedUserId}/${Date.now()}_${Math.random()
@@ -847,7 +902,10 @@ export async function uploadVideoToSupabase(params: {
       (typeof authUser?.user_metadata?.picture === 'string' &&
         authUser.user_metadata.picture.trim()) ||
       null;
-    const profileAvatar = isSafeMediaUrl(metaAvatar) || null;
+    const profileAvatar =
+      isSafeMediaUrl(
+        ensuredProfile?.avatarUrl || creator.avatarUrl || metaAvatar
+      ) || null;
 
     let { error: videosTableErr } = await supabase
       .from('Videos')

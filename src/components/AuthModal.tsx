@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
+  Camera,
   CheckCircle2,
   Loader2,
   Lock,
@@ -14,6 +15,7 @@ import { supabase } from '../lib/supabase';
 import {
   ensureUserProfile,
   updateUserProfile,
+  uploadProfileAvatarToSupabase,
 } from '../services/supabaseService';
 import type { Creator } from '../types';
 
@@ -70,10 +72,15 @@ export function AuthModal({
   const [resendStatus, setResendStatus] = useState<string | null>(null);
 
   // Post-signup Profile Info (`profiles` table)
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [verifiedUser, setVerifiedUser] = useState<SupabaseUser | null>(null);
   const [profileFullName, setProfileFullName] = useState('');
   const [profilePhone, setProfilePhone] = useState('');
   const [profileBio, setProfileBio] = useState('');
+  const [profileAvatarFile, setProfileAvatarFile] = useState<File | null>(null);
+  const [profileAvatarPreview, setProfileAvatarPreview] = useState<string | null>(
+    null
+  );
 
   // Returning Log in fields
   const [loginEmail, setLoginEmail] = useState('');
@@ -93,6 +100,8 @@ export function AuthModal({
       setSignupStep('form');
       setOtpCode('');
       setVerifiedUser(null);
+      setProfileAvatarFile(null);
+      setProfileAvatarPreview(null);
     } else {
       setMode(initialMode);
       setSignupStep('form');
@@ -132,10 +141,16 @@ export function AuthModal({
       user.email?.split('@')[0] ||
       fallbackEmail?.split('@')[0] ||
       '';
+    const metaAvatar =
+      (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
+      (typeof meta.picture === 'string' && meta.picture.trim()) ||
+      null;
     setVerifiedUser(user);
     setProfileFullName(suggestedName);
     setProfilePhone(user.phone || (typeof meta.phone === 'string' ? meta.phone : '') || '');
     setProfileBio('');
+    setProfileAvatarFile(null);
+    setProfileAvatarPreview(metaAvatar);
     setSignupStep('profile');
   };
 
@@ -267,10 +282,20 @@ export function AuthModal({
       }
 
       const meta = targetUser.user_metadata ?? {};
-      const avatarUrl =
+      let avatarUrl: string | null =
         (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
         (typeof meta.picture === 'string' && meta.picture.trim()) ||
         null;
+
+      if (profileAvatarFile) {
+        const { publicUrl, error: uploadErr } =
+          await uploadProfileAvatarToSupabase(profileAvatarFile, targetUser.id);
+        if (uploadErr) {
+          setErrorMsg(uploadErr);
+          return;
+        }
+        avatarUrl = publicUrl;
+      }
 
       const { creator, error } = await updateUserProfile(targetUser.id, {
         displayName: fullName,
@@ -588,6 +613,49 @@ export function AuthModal({
             <div className="p-3 rounded-xl bg-[#161820] border border-[#00F2EA]/25 flex items-center gap-2.5 text-xs text-white/85">
               <CheckCircle2 className="w-4 h-4 text-[#00F2EA] shrink-0" />
               <span>Account verified! Add your profile details below.</span>
+            </div>
+
+            <div className="flex items-center gap-3.5">
+              <div className="w-14 h-14 rounded-full overflow-hidden bg-[#181B22] border border-white/15 flex items-center justify-center shrink-0">
+                {profileAvatarPreview ? (
+                  <img
+                    src={profileAvatarPreview}
+                    alt="Profile avatar preview"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <UserIcon className="w-6 h-6 text-white/45" />
+                )}
+              </div>
+              <div className="flex-1 min-w-0">
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    setProfileAvatarFile(f);
+                    setProfileAvatarPreview(URL.createObjectURL(f));
+                  }}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => avatarInputRef.current?.click()}
+                  className="h-9 px-3.5 rounded-lg bg-[#181B22] hover:bg-[#222630] border border-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Camera className="w-3.5 h-3.5 text-[#00F2EA]" />
+                  <span>
+                    {profileAvatarFile ? 'Change photo' : 'Choose photo'}
+                  </span>
+                </button>
+                <p className="text-[11px] text-white/45 mt-1 truncate">
+                  {profileAvatarFile
+                    ? profileAvatarFile.name
+                    : 'Optional profile picture from device'}
+                </p>
+              </div>
             </div>
 
             <div>

@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Bookmark,
+  Camera,
   Check,
   Edit3,
   Film,
@@ -15,7 +16,10 @@ import {
 } from 'lucide-react';
 import { formatCompactCount } from '../data/seedVideos';
 import { updateGuestProfile } from '../services/guestSession';
-import { updateUserProfile } from '../services/supabaseService';
+import {
+  updateUserProfile,
+  uploadProfileAvatarToSupabase,
+} from '../services/supabaseService';
 import type { Creator, VideoItem } from '../types';
 import { CreatorAvatar } from './CreatorAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -53,6 +57,7 @@ export function ProfileView({
   onOpenUpload,
   onShareProfileLink,
 }: ProfileViewProps) {
+  const editAvatarInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState<ProfileTab>('videos');
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState(
@@ -61,6 +66,10 @@ export function ProfileView({
   const [editHandle, setEditHandle] = useState(currentProfile?.handle ?? '');
   const [editPhone, setEditPhone] = useState(currentProfile?.phone ?? '');
   const [editBio, setEditBio] = useState(currentProfile?.bio ?? '');
+  const [editAvatarFile, setEditAvatarFile] = useState<File | null>(null);
+  const [editAvatarPreview, setEditAvatarPreview] = useState<string | null>(
+    currentProfile?.avatarUrl ?? null
+  );
   const [editError, setEditError] = useState<string | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
 
@@ -85,6 +94,8 @@ export function ProfileView({
     setEditHandle(currentProfile?.handle ?? '');
     setEditPhone(currentProfile?.phone ?? '');
     setEditBio(currentProfile?.bio ?? '');
+    setEditAvatarFile(null);
+    setEditAvatarPreview(currentProfile?.avatarUrl ?? null);
     setEditError(null);
     setEditing(true);
   };
@@ -95,12 +106,23 @@ export function ProfileView({
     setEditError(null);
     try {
       if (authUserId) {
+        let nextAvatarUrl: string | null = currentProfile?.avatarUrl ?? null;
+        if (editAvatarFile) {
+          const { publicUrl, error: uploadErr } =
+            await uploadProfileAvatarToSupabase(editAvatarFile, authUserId);
+          if (uploadErr) {
+            setEditError(uploadErr);
+            return;
+          }
+          nextAvatarUrl = publicUrl;
+        }
+
         const { creator, error } = await updateUserProfile(authUserId, {
           displayName: editName,
           handle: editHandle,
           phone: editPhone,
           bio: editBio,
-          avatarUrl: currentProfile?.avatarUrl ?? null,
+          avatarUrl: nextAvatarUrl,
         });
         if (error || !creator) {
           setEditError(error ?? 'Could not update profile.');
@@ -124,6 +146,7 @@ export function ProfileView({
         ...creator,
         fullName: editName.trim() || creator.displayName,
         phone: editPhone.trim() || creator.phone,
+        avatarUrl: editAvatarPreview || creator.avatarUrl,
       });
       setEditing(false);
     } finally {
@@ -295,6 +318,44 @@ export function ProfileView({
                 onSubmit={handleSaveProfile}
                 className="mt-5 w-full max-w-md text-left p-4 rounded-2xl bg-[#111318] border border-white/15 space-y-3"
               >
+                <div className="flex items-center gap-3 pb-1">
+                  <CreatorAvatar
+                    name={editName || currentProfile.displayName}
+                    handle={editHandle || currentProfile.handle}
+                    avatarUrl={editAvatarPreview || undefined}
+                    color={currentProfile.avatarColor}
+                    size="md"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <input
+                      ref={editAvatarInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        setEditAvatarFile(f);
+                        setEditAvatarPreview(URL.createObjectURL(f));
+                      }}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => editAvatarInputRef.current?.click()}
+                      className="h-9 px-3 rounded-lg bg-black hover:bg-white/5 border border-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-[#00F2EA]" />
+                      <span>
+                        {editAvatarFile ? 'Photo selected' : 'Upload profile photo'}
+                      </span>
+                    </button>
+                    {editAvatarFile && (
+                      <p className="text-[11px] text-white/50 mt-1 truncate">
+                        {editAvatarFile.name}
+                      </p>
+                    )}
+                  </div>
+                </div>
                 <div>
                   <label className="block text-xs text-white/60 mb-1">
                     Full Name
