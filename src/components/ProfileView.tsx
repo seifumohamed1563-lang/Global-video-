@@ -55,8 +55,11 @@ export function ProfileView({
 }: ProfileViewProps) {
   const [activeTab, setActiveTab] = useState<ProfileTab>('videos');
   const [editing, setEditing] = useState(false);
-  const [editName, setEditName] = useState(currentProfile?.displayName ?? '');
+  const [editName, setEditName] = useState(
+    currentProfile?.fullName || currentProfile?.displayName || ''
+  );
   const [editHandle, setEditHandle] = useState(currentProfile?.handle ?? '');
+  const [editPhone, setEditPhone] = useState(currentProfile?.phone ?? '');
   const [editBio, setEditBio] = useState(currentProfile?.bio ?? '');
   const [editError, setEditError] = useState<string | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
@@ -78,8 +81,9 @@ export function ProfileView({
   const totalUserLikes = myVideos.reduce((acc, v) => acc + v.likes, 0);
 
   const startEditing = () => {
-    setEditName(currentProfile?.displayName ?? '');
+    setEditName(currentProfile?.fullName || currentProfile?.displayName || '');
     setEditHandle(currentProfile?.handle ?? '');
+    setEditPhone(currentProfile?.phone ?? '');
     setEditBio(currentProfile?.bio ?? '');
     setEditError(null);
     setEditing(true);
@@ -94,7 +98,9 @@ export function ProfileView({
         const { creator, error } = await updateUserProfile(authUserId, {
           displayName: editName,
           handle: editHandle,
+          phone: editPhone,
           bio: editBio,
+          avatarUrl: currentProfile?.avatarUrl ?? null,
         });
         if (error || !creator) {
           setEditError(error ?? 'Could not update profile.');
@@ -114,7 +120,11 @@ export function ProfileView({
         setEditError(error ?? 'Could not update guest profile.');
         return;
       }
-      onProfileUpdated(creator);
+      onProfileUpdated({
+        ...creator,
+        fullName: editName.trim() || creator.displayName,
+        phone: editPhone.trim() || creator.phone,
+      });
       setEditing(false);
     } finally {
       setSavingProfile(false);
@@ -287,12 +297,13 @@ export function ProfileView({
               >
                 <div>
                   <label className="block text-xs text-white/60 mb-1">
-                    Display name
+                    Full Name
                   </label>
                   <input
                     type="text"
                     value={editName}
                     onChange={(e) => setEditName(e.target.value)}
+                    placeholder="Your full name"
                     className="w-full h-10 px-3 rounded-xl bg-black border border-white/10 text-sm text-white focus:outline-none focus:border-[#FF2E54]"
                   />
                 </div>
@@ -309,12 +320,25 @@ export function ProfileView({
                 </div>
                 <div>
                   <label className="block text-xs text-white/60 mb-1">
+                    Phone
+                  </label>
+                  <input
+                    type="tel"
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    placeholder="+1 555 000 0000"
+                    className="w-full h-10 px-3 rounded-xl bg-black border border-white/10 text-sm text-white focus:outline-none focus:border-[#FF2E54]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-white/60 mb-1">
                     Bio
                   </label>
                   <textarea
                     rows={2}
                     value={editBio}
                     onChange={(e) => setEditBio(e.target.value)}
+                    placeholder="Tell viewers about yourself..."
                     className="w-full p-3 rounded-xl bg-black border border-white/10 text-sm text-white focus:outline-none focus:border-[#FF2E54] resize-none"
                   />
                 </div>

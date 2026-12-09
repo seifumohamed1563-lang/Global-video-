@@ -14,6 +14,7 @@ import {
   Repeat2,
   RotateCcw,
   Share2,
+  User as UserIcon,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -651,7 +652,7 @@ export function VideoCard({
 
       {/* Bottom-left metadata & caption overlay */}
       <div className="absolute left-3.5 right-[76px] bottom-[72px] lg:bottom-6 z-20 flex flex-col gap-1.5 pointer-events-auto">
-        {/* Creator handle + unboxed metadata */}
+        {/* Creator avatar + username + unboxed metadata */}
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
@@ -659,11 +660,33 @@ export function VideoCard({
               e.stopPropagation();
               onSelectCreator(video.creator);
             }}
-            className="text-[15px] font-display font-bold text-white tracking-tight hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF2E54] rounded"
+            className="flex items-center gap-2 text-[15px] font-display font-bold text-white tracking-tight hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF2E54] rounded"
           >
-            {video.isRemote
-              ? video.username || 'User'
-              : video.username || video.creator.handle}
+            {video.Profile || video.creator.avatarUrl ? (
+              <CreatorAvatar
+                name={
+                  video.isRemote
+                    ? video.username || 'User'
+                    : video.username || video.creator.displayName
+                }
+                handle={video.creator.handle}
+                avatarUrl={video.Profile || video.creator.avatarUrl || undefined}
+                color={video.creator.avatarColor}
+                size="sm"
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="w-7 h-7 rounded-full bg-white/15 ring-1 ring-white/25 flex items-center justify-center shrink-0 text-white/90"
+              >
+                <UserIcon className="w-3.5 h-3.5" />
+              </span>
+            )}
+            <span>
+              {video.isRemote
+                ? video.username || 'User'
+                : video.username || video.creator.handle}
+            </span>
           </button>
           <span className="text-xs text-white/65 flex items-center gap-1.5">
             <span aria-hidden="true">·</span>

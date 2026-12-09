@@ -1,17 +1,20 @@
 import { useEffect, useState } from 'react';
+import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
+  CheckCircle2,
   Loader2,
   Lock,
   Mail,
   Phone,
-  Sparkles,
+  ShieldCheck,
   User as UserIcon,
   X,
 } from 'lucide-react';
-import { ALL_COUNTRIES, POPULAR_DIAL_CODES } from '../data/countries';
 import { supabase } from '../lib/supabase';
-import { registerQuickLocalProfile } from '../services/guestSession';
-import { ensureUserProfile } from '../services/supabaseService';
+import {
+  ensureUserProfile,
+  updateUserProfile,
+} from '../services/supabaseService';
 import type { Creator } from '../types';
 
 interface AuthModalProps {
@@ -25,32 +28,7 @@ interface AuthModalProps {
   ) => void;
 }
 
-function generateInstantPassword(): string {
-  const rand =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return `Gv!${rand.replace(/-/g, '').slice(0, 18)}`;
-}
-
-function normalizeE164Phone(dialCode: string, localNumber: string): string {
-  const trimmed = localNumber.trim();
-  if (trimmed.startsWith('+')) {
-    return `+${trimmed.slice(1).replace(/\D/g, '')}`;
-  }
-  const cleanDial = dialCode.replace(/[^\d+]/g, '');
-  let digits = trimmed.replace(/\D/g, '');
-  if (digits.startsWith('0')) {
-    digits = digits.slice(1);
-  }
-  return `${cleanDial.startsWith('+') ? cleanDial : `+${cleanDial}`}${digits}`;
-}
-
-function looksLikePhoneInput(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.includes('@')) return false;
-  return /^[+\d][\d\s()-]{2,}$/.test(trimmed);
-}
+type SignupStep = 'form' | 'otp' | 'profile';
 
 function formatReadableAuthError(raw: string): string {
   const msg = raw.trim();
@@ -60,8 +38,11 @@ function formatReadableAuthError(raw: string): string {
   if (/user already registered|already exists/i.test(msg)) {
     return 'An account with this email already exists. Switch to Log in.';
   }
+  if (/token has expired|invalid.*otp|invalid.*token/i.test(msg)) {
+    return 'Invalid or expired 6-digit code. Please check your email or resend.';
+  }
   if (/provider is not enabled|unsupported provider/i.test(msg)) {
-    return 'Google sign-in needs to be enabled in your Supabase Auth Providers, or use Quick Sign Up below.';
+    return 'Google sign-in needs to be enabled in your Supabase Auth Providers, or use Email Sign Up below.';
   }
   if (/rate limit|too many requests|for security purposes/i.test(msg)) {
     return 'Too many attempts right now. Please wait a moment and try again.';
@@ -77,11 +58,22 @@ export function AuthModal({
   onAuthSuccess,
 }: AuthModalProps) {
   const [mode, setMode] = useState<'signup' | 'login'>(initialMode);
+  const [signupStep, setSignupStep] = useState<SignupStep>('form');
 
-  // Ultra-easy 1-step Sign Up: only Name/Username + Email or Phone
-  const [nameOrUsername, setNameOrUsername] = useState('');
-  const [contactInput, setContactInput] = useState('');
-  const [dialCode, setDialCode] = useState('+251');
+  // Email & Password Sign Up
+  const [signupEmail, setSignupEmail] = useState('');
+  const [signupPassword, setSignupPassword] = useState('');
+
+  // 6-Digit Email OTP Verification
+  const [otpCode, setOtpCode] = useState('');
+  const [resending, setResending] = useState(false);
+  const [resendStatus, setResendStatus] = useState<string | null>(null);
+
+  // Post-signup Profile Info (`profiles` table)
+  const [verifiedUser, setVerifiedUser] = useState<SupabaseUser | null>(null);
+  const [profileFullName, setProfileFullName] = useState('');
+  const [profilePhone, setProfilePhone] = useState('');
+  const [profileBio, setProfileBio] = useState('');
 
   // Returning Log in fields
   const [loginEmail, setLoginEmail] = useState('');
@@ -94,16 +86,20 @@ export function AuthModal({
   useEffect(() => {
     if (!open) {
       setErrorMsg(null);
+      setResendStatus(null);
       setLoading(false);
+      setResending(false);
       setGoogleLoading(false);
+      setSignupStep('form');
+      setOtpCode('');
+      setVerifiedUser(null);
     } else {
       setMode(initialMode);
+      setSignupStep('form');
     }
   }, [open, initialMode]);
 
   if (!open) return null;
-
-  const isPhoneMode = looksLikePhoneInput(contactInput);
 
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
@@ -123,137 +119,178 @@ export function AuthModal({
         setGoogleLoading(false);
       }
     } catch {
-      setErrorMsg('Could not start Google sign-in. Please try Quick Sign Up below.');
+      setErrorMsg('Could not start Google sign-in. Please try Email Sign Up below.');
       setGoogleLoading(false);
     }
   };
 
-  const handleQuickSignUp = async (e: React.FormEvent) => {
+  const enterProfileSetupStep = (user: SupabaseUser, fallbackEmail?: string) => {
+    const meta = user.user_metadata ?? {};
+    const suggestedName =
+      (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+      (typeof meta.display_name === 'string' && meta.display_name.trim()) ||
+      user.email?.split('@')[0] ||
+      fallbackEmail?.split('@')[0] ||
+      '';
+    setVerifiedUser(user);
+    setProfileFullName(suggestedName);
+    setProfilePhone(user.phone || (typeof meta.phone === 'string' ? meta.phone : '') || '');
+    setProfileBio('');
+    setSignupStep('profile');
+  };
+
+  const handleEmailSignUp = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setResendStatus(null);
 
-    const rawName = nameOrUsername.trim();
-    if (rawName.length < 2) {
-      setErrorMsg('Enter your name or @username (at least 2 characters).');
+    const email = signupEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setErrorMsg('Please enter a valid email address.');
       return;
     }
-
-    const displayName = rawName.startsWith('@')
-      ? rawName.slice(1)
-      : rawName;
-    const cleanHandle = `@${
-      displayName.toLowerCase().replace(/[^a-z0-9._]/g, '') ||
-      `user${Date.now().toString().slice(-4)}`
-    }`;
-
-    const contact = contactInput.trim();
-    if (!contact) {
-      setErrorMsg('Enter your email address or phone number.');
+    if (signupPassword.length < 6) {
+      setErrorMsg('Password must be at least 6 characters.');
       return;
     }
 
     setLoading(true);
     try {
-      if (contact.includes('@')) {
-        const email = contact.toLowerCase();
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-          setErrorMsg('Please enter a valid email address.');
-          setLoading(false);
-          return;
-        }
-
-        const { data, error } = await supabase.auth.signUp({
-          email,
-          password: generateInstantPassword(),
-          options: {
-            data: {
-              full_name: displayName,
-              display_name: displayName,
-              handle: cleanHandle,
-            },
-          },
-        });
-
-        if (error) {
-          if (/already registered|already exists/i.test(error.message)) {
-            setErrorMsg(
-              'This email already has an account. Switch to Log in or continue with Google.'
-            );
-            setLoading(false);
-            return;
-          }
-          // Non-blocking fallback so onboarding stays instant
-        }
-
-        if (data?.session && data.user) {
-          await ensureUserProfile(data.user);
-          onAuthSuccess(`Welcome, ${displayName}! Your account is ready.`, {
-            redirectToFeed: true,
-          });
-          onClose();
-          return;
-        }
-
-        // Instant local + anonymous activation with zero slow OTP barrier
-        const quickProfile = registerQuickLocalProfile({
-          displayName,
-          handle: cleanHandle,
-          email,
-        });
-        await supabase.auth
-          .signInAnonymously({
-            options: {
-              data: {
-                full_name: displayName,
-                display_name: displayName,
-                handle: cleanHandle,
-              },
-            },
-          })
-          .catch(() => {});
-
-        onAuthSuccess(`Welcome, ${displayName}! Profile & activity linked.`, {
-          redirectToFeed: true,
-          localProfile: quickProfile,
-        });
-        onClose();
-        return;
-      }
-
-      // Phone quick sign-up (instant, no OTP delay)
-      const e164Phone = normalizeE164Phone(dialCode, contact);
-      if (!/^\+\d{7,15}$/.test(e164Phone)) {
-        setErrorMsg('Please enter a valid email address or mobile number.');
-        setLoading(false);
-        return;
-      }
-
-      const quickProfile = registerQuickLocalProfile({
-        displayName,
-        handle: cleanHandle,
-        phone: e164Phone,
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password: signupPassword,
       });
 
-      await supabase.auth
-        .signInAnonymously({
-          options: {
-            data: {
-              full_name: displayName,
-              display_name: displayName,
-              handle: cleanHandle,
-              phone: e164Phone,
-            },
-          },
-        })
-        .catch(() => {});
+      if (error) {
+        setErrorMsg(formatReadableAuthError(error.message));
+        return;
+      }
 
-      onAuthSuccess(`Welcome, ${displayName}! Profile & activity linked.`, {
+      if (data.session && data.user) {
+        await ensureUserProfile(data.user);
+        enterProfileSetupStep(data.user, email);
+        return;
+      }
+
+      // Show 6-digit email OTP verification screen
+      setOtpCode('');
+      setSignupStep('otp');
+    } catch {
+      setErrorMsg('Network error while creating account. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setResendStatus(null);
+
+    const email = signupEmail.trim().toLowerCase();
+    const token = otpCode.replace(/\s+/g, '').trim();
+    if (token.length !== 6) {
+      setErrorMsg('Please enter the 6-digit code sent to your email.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const { data, error } = await supabase.auth.verifyOtp({
+        email,
+        token,
+        type: 'signup',
+      });
+
+      if (error) {
+        setErrorMsg(formatReadableAuthError(error.message));
+        return;
+      }
+
+      if (data.user) {
+        await ensureUserProfile(data.user);
+        enterProfileSetupStep(data.user, email);
+        return;
+      }
+
+      onAuthSuccess('Email verified! Welcome to Global Video.', {
         redirectToFeed: true,
-        localProfile: quickProfile,
       });
       onClose();
     } catch {
-      setErrorMsg('Network error. Please try again.');
+      setErrorMsg('Network error while verifying code. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    const email = signupEmail.trim().toLowerCase();
+    if (!email) return;
+    setErrorMsg(null);
+    setResendStatus(null);
+    setResending(true);
+    try {
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email,
+      });
+      if (error) {
+        setErrorMsg(formatReadableAuthError(error.message));
+      } else {
+        setResendStatus(`A new 6-digit code was sent to ${email}.`);
+      }
+    } catch {
+      setErrorMsg('Could not resend verification code. Please try again.');
+    } finally {
+      setResending(false);
+    }
+  };
+
+  const handleSaveProfileSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    const fullName = profileFullName.trim();
+    if (fullName.length < 2) {
+      setErrorMsg('Please enter your full name (at least 2 characters).');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const targetUser =
+        verifiedUser || (await supabase.auth.getUser()).data.user;
+      if (!targetUser) {
+        setErrorMsg('Session not found. Please log in to update your profile.');
+        return;
+      }
+
+      const meta = targetUser.user_metadata ?? {};
+      const avatarUrl =
+        (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
+        (typeof meta.picture === 'string' && meta.picture.trim()) ||
+        null;
+
+      const { creator, error } = await updateUserProfile(targetUser.id, {
+        displayName: fullName,
+        phone: profilePhone.trim(),
+        bio: profileBio.trim(),
+        avatarUrl,
+      });
+
+      if (error) {
+        setErrorMsg(error);
+        return;
+      }
+
+      onAuthSuccess(`Welcome, ${fullName}! Your profile is ready.`, {
+        redirectToFeed: true,
+        localProfile: creator ?? undefined,
+      });
+      onClose();
+    } catch {
+      setErrorMsg('Could not save profile info. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -301,7 +338,7 @@ export function AuthModal({
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label={mode === 'signup' ? 'Instant Sign Up' : 'Log in'}
+      aria-label={mode === 'signup' ? 'Sign up' : 'Log in'}
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -316,7 +353,13 @@ export function AuthModal({
               className="w-7 h-7 rounded-lg"
             />
             <h2 className="text-lg font-display font-bold tracking-tight">
-              {mode === 'signup' ? 'Join Global Video' : 'Log in'}
+              {mode === 'signup'
+                ? signupStep === 'otp'
+                  ? 'Verify Email Code'
+                  : signupStep === 'profile'
+                  ? 'Complete Profile'
+                  : 'Join Global Video'
+                : 'Log in'}
             </h2>
           </div>
           <button
@@ -329,84 +372,88 @@ export function AuthModal({
           </button>
         </div>
 
-        {reasonMessage && (
+        {reasonMessage && signupStep === 'form' && (
           <p className="mb-4 text-xs text-white/80 bg-[#161820] border border-white/10 rounded-xl px-3.5 py-2.5">
             {reasonMessage}
           </p>
         )}
 
-        {/* 1-Click Google OAuth */}
-        <button
-          type="button"
-          onClick={handleGoogleSignIn}
-          disabled={googleLoading || loading}
-          className="w-full h-11 px-4 rounded-xl bg-white hover:bg-white/95 text-black text-sm font-semibold flex items-center justify-center gap-2.5 transition-colors shadow-sm disabled:opacity-60"
-        >
-          {googleLoading ? (
-            <Loader2 className="w-4 h-4 animate-spin text-black" />
-          ) : (
-            <GoogleLogo />
-          )}
-          <span>Continue with Google</span>
-        </button>
+        {signupStep === 'form' && (
+          <>
+            {/* 1-Click Google OAuth */}
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={googleLoading || loading}
+              className="w-full h-11 px-4 rounded-xl bg-white hover:bg-white/95 text-black text-sm font-semibold flex items-center justify-center gap-2.5 transition-colors shadow-sm disabled:opacity-60"
+            >
+              {googleLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin text-black" />
+              ) : (
+                <GoogleLogo />
+              )}
+              <span>Continue with Google</span>
+            </button>
 
-        <div className="my-4 flex items-center gap-3 text-[11px] text-white/40">
-          <span className="h-px flex-1 bg-white/10" />
-          <span>or 1-step instant sign up</span>
-          <span className="h-px flex-1 bg-white/10" />
-        </div>
+            <div className="my-4 flex items-center gap-3 text-[11px] text-white/40">
+              <span className="h-px flex-1 bg-white/10" />
+              <span>or use email & password</span>
+              <span className="h-px flex-1 bg-white/10" />
+            </div>
 
-        {/* Mode switch */}
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black border border-white/10 mb-4">
-          <button
-            type="button"
-            onClick={() => {
-              setMode('signup');
-              setErrorMsg(null);
-            }}
-            className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
-              mode === 'signup'
-                ? 'bg-[#181B22] text-white'
-                : 'text-white/55 hover:text-white'
-            }`}
-          >
-            Quick Sign Up
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode('login');
-              setErrorMsg(null);
-            }}
-            className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
-              mode === 'login'
-                ? 'bg-[#181B22] text-white'
-                : 'text-white/55 hover:text-white'
-            }`}
-          >
-            Log in
-          </button>
-        </div>
+            {/* Mode switch */}
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black border border-white/10 mb-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('signup');
+                  setErrorMsg(null);
+                }}
+                className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
+                  mode === 'signup'
+                    ? 'bg-[#181B22] text-white'
+                    : 'text-white/55 hover:text-white'
+                }`}
+              >
+                Sign Up
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setErrorMsg(null);
+                }}
+                className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
+                  mode === 'login'
+                    ? 'bg-[#181B22] text-white'
+                    : 'text-white/55 hover:text-white'
+                }`}
+              >
+                Log in
+              </button>
+            </div>
+          </>
+        )}
 
-        {mode === 'signup' ? (
-          <form onSubmit={handleQuickSignUp} className="space-y-3.5">
+        {mode === 'signup' && signupStep === 'form' && (
+          <form onSubmit={handleEmailSignUp} className="space-y-3.5">
             <div>
               <label
-                htmlFor="quick-name"
+                htmlFor="signup-email"
                 className="block text-xs font-medium text-white/75 mb-1"
               >
-                Name or @Username
+                Email Address
               </label>
               <div className="relative">
-                <UserIcon className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Mail className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
-                  id="quick-name"
-                  type="text"
+                  id="signup-email"
+                  type="email"
                   required
-                  autoComplete="name"
-                  value={nameOrUsername}
-                  onChange={(e) => setNameOrUsername(e.target.value)}
-                  placeholder="Abebe Bikila or @abebe"
+                  autoComplete="email"
+                  value={signupEmail}
+                  onChange={(e) => setSignupEmail(e.target.value)}
+                  placeholder="you@example.com"
                   className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA]"
                 />
               </div>
@@ -414,64 +461,25 @@ export function AuthModal({
 
             <div>
               <label
-                htmlFor="quick-contact"
+                htmlFor="signup-password"
                 className="block text-xs font-medium text-white/75 mb-1"
               >
-                Email or Phone
+                Password
               </label>
-              <div className="flex gap-2">
-                {isPhoneMode && !contactInput.trim().startsWith('+') && (
-                  <select
-                    aria-label="Country dial code"
-                    value={dialCode}
-                    onChange={(e) => setDialCode(e.target.value)}
-                    className="w-[104px] shrink-0 h-11 px-2 rounded-xl bg-black border border-white/15 text-xs font-semibold text-white focus:outline-none focus:border-[#00F2EA]"
-                  >
-                    <optgroup label="Popular" className="bg-[#0D0F14] text-white">
-                      {POPULAR_DIAL_CODES.map((c) => (
-                        <option
-                          key={`qpop-${c.code}`}
-                          value={c.dialCode}
-                          className="bg-[#0D0F14] text-white"
-                        >
-                          {c.flag} {c.dialCode}
-                        </option>
-                      ))}
-                    </optgroup>
-                    <optgroup label="All" className="bg-[#0D0F14] text-white">
-                      {ALL_COUNTRIES.map((c) => (
-                        <option
-                          key={`qall-${c.code}`}
-                          value={c.dialCode}
-                          className="bg-[#0D0F14] text-white"
-                        >
-                          {c.flag} {c.dialCode} {c.code}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
-                )}
-                <div className="relative flex-1 min-w-0">
-                  {isPhoneMode ? (
-                    <Phone className="w-4 h-4 text-[#00F2EA] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  ) : (
-                    <Mail className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  )}
-                  <input
-                    id="quick-contact"
-                    type="text"
-                    required
-                    autoComplete="email"
-                    value={contactInput}
-                    onChange={(e) => setContactInput(e.target.value)}
-                    placeholder="you@example.com or +251 911 234 567"
-                    className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA]"
-                  />
-                </div>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="signup-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={signupPassword}
+                  onChange={(e) => setSignupPassword(e.target.value)}
+                  placeholder="At least 6 characters"
+                  className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA]"
+                />
               </div>
-              <p className="mt-1.5 text-[11px] text-white/50">
-                Your guest likes and uploaded videos automatically stay linked.
-              </p>
             </div>
 
             {errorMsg && (
@@ -488,15 +496,193 @@ export function AuthModal({
               disabled={loading || googleLoading}
               className="w-full h-11 rounded-xl bg-gradient-to-r from-[#FF0050] to-[#FF2E54] hover:opacity-95 disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-opacity shadow-lg shadow-[#FF0050]/20"
             >
-              {loading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Sparkles className="w-4 h-4" />
-              )}
-              <span>{loading ? 'Creating profile...' : 'Continue Instantly'}</span>
+              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>{loading ? 'Sending code...' : 'Sign Up with Email'}</span>
             </button>
           </form>
-        ) : (
+        )}
+
+        {mode === 'signup' && signupStep === 'otp' && (
+          <form onSubmit={handleVerifyOtp} className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-[#161820] border border-white/10 flex items-start gap-3">
+              <ShieldCheck className="w-5 h-5 text-[#00F2EA] shrink-0 mt-0.5" />
+              <div className="text-xs text-white/80 leading-relaxed">
+                Enter the 6-digit verification code sent to{' '}
+                <span className="font-semibold text-white">{signupEmail}</span>.
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="signup-otp"
+                className="block text-xs font-medium text-white/75 mb-1.5"
+              >
+                6-Digit Verification Code
+              </label>
+              <input
+                id="signup-otp"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                required
+                value={otpCode}
+                onChange={(e) =>
+                  setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                }
+                placeholder="123456"
+                className="w-full h-12 px-4 rounded-xl bg-black border border-white/20 text-center text-lg font-mono tracking-[0.45em] text-white placeholder:text-white/25 placeholder:tracking-normal focus:outline-none focus:border-[#00F2EA]"
+              />
+            </div>
+
+            {resendStatus && (
+              <p className="text-xs text-[#00F2EA] bg-[#00F2EA]/10 border border-[#00F2EA]/25 rounded-xl px-3 py-2">
+                {resendStatus}
+              </p>
+            )}
+
+            {errorMsg && (
+              <p
+                role="alert"
+                className="text-xs text-[#FF2E54] bg-[#FF2E54]/10 border border-[#FF2E54]/25 rounded-xl px-3 py-2"
+              >
+                {errorMsg}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading || otpCode.length < 6}
+              className="w-full h-11 rounded-xl bg-gradient-to-r from-[#FF0050] to-[#FF2E54] hover:opacity-95 disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-opacity shadow-lg shadow-[#FF0050]/20"
+            >
+              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>{loading ? 'Verifying...' : 'Verify'}</span>
+            </button>
+
+            <div className="flex items-center justify-between text-xs pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setSignupStep('form');
+                  setErrorMsg(null);
+                  setResendStatus(null);
+                }}
+                className="text-white/55 hover:text-white"
+              >
+                Change email
+              </button>
+              <button
+                type="button"
+                onClick={handleResendOtp}
+                disabled={resending}
+                className="text-[#00F2EA] hover:underline font-medium disabled:opacity-50"
+              >
+                {resending ? 'Resending...' : 'Resend code'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {mode === 'signup' && signupStep === 'profile' && (
+          <form onSubmit={handleSaveProfileSetup} className="space-y-3.5">
+            <div className="p-3 rounded-xl bg-[#161820] border border-[#00F2EA]/25 flex items-center gap-2.5 text-xs text-white/85">
+              <CheckCircle2 className="w-4 h-4 text-[#00F2EA] shrink-0" />
+              <span>Account verified! Add your profile details below.</span>
+            </div>
+
+            <div>
+              <label
+                htmlFor="setup-full-name"
+                className="block text-xs font-medium text-white/75 mb-1"
+              >
+                Full Name
+              </label>
+              <div className="relative">
+                <UserIcon className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="setup-full-name"
+                  type="text"
+                  required
+                  value={profileFullName}
+                  onChange={(e) => setProfileFullName(e.target.value)}
+                  placeholder="Your full name"
+                  className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="setup-phone"
+                className="block text-xs font-medium text-white/75 mb-1"
+              >
+                Phone Number
+              </label>
+              <div className="relative">
+                <Phone className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="setup-phone"
+                  type="tel"
+                  value={profilePhone}
+                  onChange={(e) => setProfilePhone(e.target.value)}
+                  placeholder="+1 555 000 0000"
+                  className="w-full h-11 pl-9 pr-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="setup-bio"
+                className="block text-xs font-medium text-white/75 mb-1"
+              >
+                Bio
+              </label>
+              <textarea
+                id="setup-bio"
+                rows={2}
+                value={profileBio}
+                onChange={(e) => setProfileBio(e.target.value)}
+                placeholder="Tell viewers a little about yourself..."
+                className="w-full p-3 rounded-xl bg-black border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#00F2EA] resize-none"
+              />
+            </div>
+
+            {errorMsg && (
+              <p
+                role="alert"
+                className="text-xs text-[#FF2E54] bg-[#FF2E54]/10 border border-[#FF2E54]/25 rounded-xl px-3 py-2"
+              >
+                {errorMsg}
+              </p>
+            )}
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  onAuthSuccess('Welcome to Global Video!', {
+                    redirectToFeed: true,
+                  });
+                  onClose();
+                }}
+                className="h-11 px-4 rounded-xl bg-[#181B22] hover:bg-[#222630] border border-white/10 text-xs font-medium text-white/75"
+              >
+                Skip
+              </button>
+              <button
+                type="submit"
+                disabled={loading}
+                className="flex-1 h-11 rounded-xl bg-gradient-to-r from-[#FF0050] to-[#FF2E54] hover:opacity-95 disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-opacity shadow-lg shadow-[#FF0050]/20"
+              >
+                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{loading ? 'Saving profile...' : 'Save & Continue'}</span>
+              </button>
+            </div>
+          </form>
+        )}
+
+        {mode === 'login' && (
           <form onSubmit={handleLogin} className="space-y-3.5">
             <div>
               <label

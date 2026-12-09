@@ -38,6 +38,8 @@ interface VideoRowWithRelations {
   id: string;
   user_id: string;
   username?: string | null;
+  Profile?: string | null;
+  profile?: string | null;
   video_url: string;
   poster_url: string | null;
   caption: string;
@@ -130,6 +132,13 @@ export async function ensureUserProfile(user: User): Promise<Creator | null> {
       .eq('id', user.id)
       .maybeSingle();
 
+    const metaAvatarUrl =
+      isSafeMediaUrl(
+        (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
+          (typeof meta.picture === 'string' && meta.picture.trim()) ||
+          null
+      ) || null;
+
     if (existing) {
       const row = existing as ProfileRow;
       // Backfill onboarding metadata if the trigger missed extended columns
@@ -138,7 +147,8 @@ export async function ensureUserProfile(user: User): Promise<Creator | null> {
         (!row.country && typeof meta.country === 'string' && meta.country.trim()) ||
         (!row.gender && typeof meta.gender === 'string' && meta.gender.trim()) ||
         (!row.date_of_birth && typeof meta.date_of_birth === 'string' && meta.date_of_birth.trim()) ||
-        (!row.phone && (user.phone || typeof meta.phone === 'string'));
+        (!row.phone && (user.phone || typeof meta.phone === 'string')) ||
+        (!row.avatar_url && Boolean(metaAvatarUrl));
 
       if (needsSync) {
         const { data: updated } = await supabase
@@ -149,6 +159,7 @@ export async function ensureUserProfile(user: User): Promise<Creator | null> {
             gender: (meta.gender as string) || row.gender || '',
             date_of_birth: (meta.date_of_birth as string) || row.date_of_birth || null,
             phone: user.phone || (meta.phone as string) || row.phone || '',
+            avatar_url: row.avatar_url || metaAvatarUrl,
           })
           .eq('id', user.id)
           .select()
@@ -203,6 +214,7 @@ export async function ensureUserProfile(user: User): Promise<Creator | null> {
             user.phone ||
             (typeof meta.phone === 'string' ? meta.phone : ''),
           bio: '',
+          avatar_url: metaAvatarUrl,
           avatar_color: '#2B3344',
         },
         { onConflict: 'id' }
@@ -222,6 +234,7 @@ export async function ensureUserProfile(user: User): Promise<Creator | null> {
           typeof meta.date_of_birth === 'string' ? meta.date_of_birth : undefined,
         phone: user.phone || (typeof meta.phone === 'string' ? meta.phone : undefined),
         bio: '',
+        avatarUrl: metaAvatarUrl || undefined,
         avatarColor: '#2B3344',
         verified: false,
         followers: 0,
@@ -239,42 +252,62 @@ export async function updateUserProfile(
   userId: string,
   updates: {
     displayName: string;
-    handle: string;
+    handle?: string;
     bio: string;
+    phone?: string;
+    avatarUrl?: string | null;
     country?: string;
     gender?: string;
   }
 ): Promise<{ creator: Creator | null; error: string | null }> {
-  const cleanHandle =
-    '@' +
-    updates.handle
-      .trim()
-      .replace(/^@/, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9._]/g, '');
+  const fullName = updates.displayName.trim() || 'User';
+  const rawHandle = (updates.handle ?? fullName)
+    .trim()
+    .replace(/^@/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._]/g, '');
+  const cleanHandle = `@${rawHandle || `user${userId.replace(/-/g, '').slice(0, 6)}`}`;
 
-  if (cleanHandle.length < 3) {
+  if (updates.handle !== undefined && cleanHandle.length < 3) {
     return { creator: null, error: 'Handle must be at least 2 characters.' };
   }
 
   try {
-    const payload: Record<string, string> = {
-      display_name: updates.displayName.trim() || 'Creator',
-      full_name: updates.displayName.trim() || 'Creator',
-      handle: cleanHandle,
-      bio: updates.bio.trim(),
-    };
-    if (typeof updates.country === 'string') {
-      payload.country = updates.country;
-    }
-    if (typeof updates.gender === 'string') {
-      payload.gender = updates.gender;
-    }
+    const {
+      data: { user: authUser },
+    } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
+
+    const meta = authUser?.user_metadata ?? {};
+    const fallbackAvatar =
+      isSafeMediaUrl(
+        updates.avatarUrl ||
+          (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
+          (typeof meta.picture === 'string' && meta.picture.trim()) ||
+          null
+      ) || null;
 
     const { data, error } = await supabase
       .from('profiles')
-      .update(payload)
-      .eq('id', userId)
+      .upsert(
+        {
+          id: userId,
+          display_name: fullName,
+          full_name: fullName,
+          handle: cleanHandle,
+          bio: updates.bio.trim(),
+          avatar_url: fallbackAvatar,
+          ...(typeof updates.phone === 'string'
+            ? { phone: updates.phone.trim() }
+            : {}),
+          ...(typeof updates.country === 'string'
+            ? { country: updates.country }
+            : {}),
+          ...(typeof updates.gender === 'string'
+            ? { gender: updates.gender }
+            : {}),
+        },
+        { onConflict: 'id' }
+      )
       .select()
       .single();
 
@@ -366,12 +399,24 @@ function hydrateVideoRows(
         r.profiles?.display_name?.trim() ||
         'User';
 
+      const resolvedProfileAvatar =
+        isSafeMediaUrl(
+          (typeof r.Profile === 'string' && r.Profile.trim()) ||
+            (typeof r.profile === 'string' && r.profile.trim()) ||
+            r.profiles?.avatar_url ||
+            null
+        ) || null;
+
       return {
         id: r.id,
         videoUrl: isSafeMediaUrl(r.video_url),
         posterUrl: isSafeMediaUrl(r.poster_url),
         username: resolvedUsername,
-        creator,
+        Profile: resolvedProfileAvatar,
+        creator: {
+          ...creator,
+          avatarUrl: resolvedProfileAvatar || creator.avatarUrl,
+        },
         caption: r.caption,
         hashtags: Array.isArray(r.hashtags) ? r.hashtags : [],
         categories: [r.category],
@@ -402,22 +447,12 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
     const fetchVideosTableRows = async () => {
       const ordered = await supabase
         .from('Videos')
-        .select('id, video_url, username')
+        .select('*')
         .order('id', { ascending: false })
         .limit(50);
 
       if (!ordered.error) {
         return ordered;
-      }
-
-      const fallbackSelectAll = await supabase
-        .from('Videos')
-        .select('*')
-        .order('id', { ascending: false })
-        .limit(50);
-
-      if (!fallbackSelectAll.error) {
-        return fallbackSelectAll;
       }
 
       return supabase.from('Videos').select('*').limit(50);
@@ -530,6 +565,9 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
         id?: string | number;
         video_url?: string | null;
         username?: string | null;
+        Profile?: string | null;
+        profile?: string | null;
+        avatar_url?: string | null;
         created_at?: string;
         caption?: string | null;
       }>
@@ -549,11 +587,24 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
           (typeof lr.username === 'string' && lr.username.trim()) ||
           matchedItem?.username ||
           'User';
+        const rowAvatar =
+          isSafeMediaUrl(
+            (typeof lr.Profile === 'string' && lr.Profile.trim()) ||
+              (typeof lr.profile === 'string' && lr.profile.trim()) ||
+              (typeof lr.avatar_url === 'string' && lr.avatar_url.trim()) ||
+              matchedItem?.Profile ||
+              null
+          ) || null;
 
         if (matchedItem) {
           return {
             ...matchedItem,
             username: rowUsername,
+            Profile: rowAvatar,
+            creator: {
+              ...matchedItem.creator,
+              avatarUrl: rowAvatar || matchedItem.creator.avatarUrl,
+            },
             createdAtIso: matchedItem.createdAtIso || freshIso,
           };
         }
@@ -563,11 +614,13 @@ export async function fetchRemoteVideos(currentUserId?: string): Promise<{
           videoUrl: safeUrl,
           posterUrl: '',
           username: rowUsername,
+          Profile: rowAvatar,
           creator: {
             id: 'community-uploader',
             handle: '@community',
             displayName: rowUsername,
             bio: 'Shared via Global Video',
+            avatarUrl: rowAvatar || undefined,
             avatarColor: '#2B3344',
             verified: false,
             followers: 0,
@@ -788,9 +841,31 @@ export async function uploadVideoToSupabase(params: {
     const emailName = authUser?.email ? authUser.email.split('@')[0]?.trim() : '';
     const resolvedUsername = fullName || emailName || 'User';
 
-    const { error: videosTableErr } = await supabase
+    const metaAvatar =
+      (typeof authUser?.user_metadata?.avatar_url === 'string' &&
+        authUser.user_metadata.avatar_url.trim()) ||
+      (typeof authUser?.user_metadata?.picture === 'string' &&
+        authUser.user_metadata.picture.trim()) ||
+      null;
+    const profileAvatar = isSafeMediaUrl(metaAvatar) || null;
+
+    let { error: videosTableErr } = await supabase
       .from('Videos')
-      .insert([{ video_url: publicVideoUrl, username: resolvedUsername }]);
+      .insert([
+        {
+          video_url: publicVideoUrl,
+          username: resolvedUsername,
+          profile: profileAvatar,
+          avatar_url: profileAvatar,
+        },
+      ]);
+
+    if (videosTableErr && videosTableErr.code === '42703') {
+      const retryVideos = await supabase
+        .from('Videos')
+        .insert([{ video_url: publicVideoUrl, username: resolvedUsername }]);
+      videosTableErr = retryVideos.error;
+    }
 
     if (videosTableErr) {
       return {
@@ -807,6 +882,7 @@ export async function uploadVideoToSupabase(params: {
           user_id: resolvedUserId,
           video_url: publicVideoUrl,
           username: resolvedUsername,
+          Profile: profileAvatar,
           caption,
           hashtags,
           category,
@@ -818,12 +894,13 @@ export async function uploadVideoToSupabase(params: {
       if (!metaErr && metaRow) {
         insertedRow = metaRow as VideoRowWithRelations;
       } else if (metaErr) {
-        // Fallback if `videos` table does not yet have a `username` column
-        const { data: fallbackRow } = await supabase
+        // Fallback if `videos` table does not yet have `username` or `Profile` columns
+        const { data: profileOnlyRow, error: profileOnlyErr } = await supabase
           .from('videos')
           .insert({
             user_id: resolvedUserId,
             video_url: publicVideoUrl,
+            Profile: profileAvatar,
             caption,
             hashtags,
             category,
@@ -831,7 +908,24 @@ export async function uploadVideoToSupabase(params: {
           })
           .select('*, profiles (*)')
           .maybeSingle();
-        insertedRow = (fallbackRow as VideoRowWithRelations | null) ?? null;
+
+        if (!profileOnlyErr && profileOnlyRow) {
+          insertedRow = profileOnlyRow as VideoRowWithRelations;
+        } else {
+          const { data: fallbackRow } = await supabase
+            .from('videos')
+            .insert({
+              user_id: resolvedUserId,
+              video_url: publicVideoUrl,
+              caption,
+              hashtags,
+              category,
+              audio_title: audioTitle,
+            })
+            .select('*, profiles (*)')
+            .maybeSingle();
+          insertedRow = (fallbackRow as VideoRowWithRelations | null) ?? null;
+        }
       }
     }
 
@@ -845,7 +939,11 @@ export async function uploadVideoToSupabase(params: {
         videoUrl: publicVideoUrl,
         posterUrl: '',
         username: resolvedUsername,
-        creator: hydratedCreator,
+        Profile: profileAvatar,
+        creator: {
+          ...hydratedCreator,
+          avatarUrl: profileAvatar || hydratedCreator.avatarUrl,
+        },
         caption: insertedRow?.caption ?? caption,
         hashtags: insertedRow?.hashtags ?? hashtags,
         categories: [insertedRow?.category ?? category],
@@ -1460,22 +1558,34 @@ export function subscribeToSupabaseRealtime(callbacks: {
             id?: string | number;
             video_url?: string | null;
             username?: string | null;
+            Profile?: string | null;
+            profile?: string | null;
+            avatar_url?: string | null;
             created_at?: string;
           };
           const safeUrl = isSafeMediaUrl(row?.video_url);
           if (!safeUrl) return;
           const rowUsername =
             (typeof row.username === 'string' && row.username.trim()) || 'User';
+          const rowAvatar =
+            isSafeMediaUrl(
+              (typeof row.Profile === 'string' && row.Profile.trim()) ||
+                (typeof row.profile === 'string' && row.profile.trim()) ||
+                (typeof row.avatar_url === 'string' && row.avatar_url.trim()) ||
+                null
+            ) || null;
           callbacks.onVideoInserted?.({
             id: `legacy-${row.id ?? Date.now()}`,
             videoUrl: safeUrl,
             posterUrl: '',
             username: rowUsername,
+            Profile: rowAvatar,
             creator: {
               id: 'community-uploader',
               handle: '@community',
               displayName: rowUsername,
               bio: 'Shared via Global Video',
+              avatarUrl: rowAvatar || undefined,
               avatarColor: '#2B3344',
               verified: false,
               followers: 0,
