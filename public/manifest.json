@@ -1,14 +1,14 @@
 {
   "id": "/",
-  "name": "Global Video",
-  "short_name": "Global Video",
-  "description": "Global mobile-first short-video social platform featuring vertical snap scrolling, curated channels, and creator tools.",
+  "name": "WHAT'S NEW",
+  "short_name": "WHAT'S NEW",
+  "description": "The World. Right Now. Real-time global news, live football scores, goals, and fixtures.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "orientation": "portrait-primary",
+  "background_color": "#0B0D11",
+  "theme_color": "#0B0D11",
   "lang": "en",
   "icons": [
     {

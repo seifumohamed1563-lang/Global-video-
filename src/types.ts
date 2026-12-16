@@ -1,160 +1,122 @@
-export type CategoryTab =
-  | 'For You'
-  | 'Education'
-  | 'Entertainment'
-  | 'News'
-  | 'Music'
-  | 'Tech';
+export type NavTab = 'home' | 'news' | 'sports' | 'search' | 'profile';
 
-export type BottomNavTab = 'home' | 'discover' | 'live' | 'upload' | 'inbox' | 'profile';
+export type NewsCategory =
+  | 'all'
+  | 'world'
+  | 'politics'
+  | 'technology'
+  | 'business'
+  | 'sports'
+  | 'entertainment';
 
-export interface Creator {
+export interface NewsArticle {
   id: string;
-  handle: string;
-  displayName: string;
-  fullName?: string;
-  country?: string;
-  gender?: string;
-  dateOfBirth?: string;
-  phone?: string;
-  email?: string;
-  isRegistered?: boolean;
-  bio: string;
-  avatarUrl?: string;
-  avatarColor: string;
-  verified: boolean;
-  followers: number;
-  following: number;
-}
-
-export interface CommentItem {
-  id: string;
-  authorHandle: string;
-  authorName: string;
-  authorColor: string;
-  text: string;
-  createdAt: string;
-  likes: number;
-  likedByMe?: boolean;
-}
-
-export interface VideoItem {
-  id: string;
-  videoUrl: string;
-  posterUrl: string;
-  username?: string;
-  Profile?: string | null;
-  creator: Creator;
-  caption: string;
-  hashtags: string[];
-  categories: Exclude<CategoryTab, 'For You'>[];
-  audioTitle: string;
-  postedAt: string;
-  createdAtIso?: string;
-  likes: number;
-  commentsCount: number;
-  bookmarks: number;
-  shares: number;
-  reposts: number;
-  likedByMe: boolean;
-  bookmarkedByMe: boolean;
-  repostedByMe?: boolean;
-  comments: CommentItem[];
-  isUserUpload?: boolean;
-  isRemote?: boolean;
-}
-
-export interface SharedVideoPreview {
-  videoId: string;
-  videoUrl: string;
-  posterUrl: string;
-  caption: string;
-  creatorHandle: string;
-  creatorName: string;
-  audioTitle: string;
-}
-
-export interface DirectMessage {
-  id: string;
-  sender: 'them' | 'me';
-  senderId?: string;
-  senderHandle?: string;
-  senderName?: string;
-  text: string;
-  time: string;
-  audioUrl?: string;
-  audioDurationSec?: number;
-  status?: 'sent' | 'read';
-  readAt?: string;
-  sharedVideo?: SharedVideoPreview;
-}
-
-export type NotificationType =
-  | 'like'
-  | 'comment'
-  | 'repost'
-  | 'share'
-  | 'follow'
-  | 'message'
-  | 'mention';
-
-export interface InboxNotification {
-  id: string;
-  type: NotificationType;
-  actorId?: string;
-  actorHandle: string;
-  actorName: string;
-  actorColor: string;
-  message: string;
-  timestamp: string;
-  unread: boolean;
-  videoId?: string;
-  commentId?: string;
-  threadId?: string;
-  posterUrl?: string;
-}
-
-export interface DirectThread {
-  id: string;
-  recipientId?: string;
-  creatorHandle: string;
-  creatorName: string;
-  creatorColor: string;
-  lastActive: string;
-  unread: boolean;
-  unreadCount?: number;
-  isOnline?: boolean;
-  isTyping?: boolean;
-  messages: DirectMessage[];
-}
-
-export interface LiveChatMessage {
-  id: string;
-  streamId: string;
-  authorId: string;
-  authorHandle: string;
-  authorName: string;
-  authorColor: string;
-  text: string;
-  createdAt: string;
-}
-
-export interface LiveStreamRoom {
-  id: string;
-  hostId: string;
-  hostSocketId?: string;
-  hostHandle: string;
-  hostName: string;
-  hostColor: string;
   title: string;
-  viewerCount: number;
-  likesCount: number;
-  startedAt: string;
-  status: 'live' | 'ended';
+  summary: string;
+  url: string;
+  imageUrl: string | null;
+  sourceName: string;
+  category: Exclude<NewsCategory, 'all'>;
+  country: string;
+  language: string;
+  publishedAt: string;
+  isBreaking: boolean;
 }
 
-export interface LiveFloatingHeart {
+export interface NewsResponse {
+  items: NewsArticle[];
+  provider: string;
+  fetchedAt: string;
+  category: NewsCategory;
+  country: string;
+  language: string;
+  total: number;
+}
+
+export type MatchStatus = 'live' | 'upcoming' | 'completed';
+
+export interface MatchEvent {
+  team: 'home' | 'away';
+  player: string;
+  minute: string;
+  type: 'goal' | 'penalty' | 'own_goal' | 'red_card';
+}
+
+export interface FootballTeam {
+  name: string;
+  shortName: string;
+  logoUrl: string | null;
+  score: number | null;
+}
+
+export interface FootballMatch {
   id: string;
-  color: string;
-  xOffset: number;
+  league: string;
+  stage: string;
+  status: MatchStatus;
+  statusLabel: string;
+  kickoffIso: string;
+  homeTeam: FootballTeam;
+  awayTeam: FootballTeam;
+  events: MatchEvent[];
+  matchUrl: string | null;
+}
+
+export interface FootballResponse {
+  matches: FootballMatch[];
+  provider: string;
+  fetchedAt: string;
+  date: string;
+  counts: {
+    live: number;
+    upcoming: number;
+    completed: number;
+  };
+}
+
+export interface AppNotification {
+  id: string;
+  kind: 'breaking' | 'goal' | 'match_live' | 'full_time' | 'system';
+  title: string;
+  body: string;
+  timestamp: string;
+  read: boolean;
+  linkUrl?: string;
+  targetTab?: NavTab;
+}
+
+export interface HealthStatus {
+  ok: boolean;
+  app: string;
+  providers: {
+    news: string;
+    football: string;
+  };
+  configuredKeys: {
+    gnews: boolean;
+    newsapi: boolean;
+    apiFootball: boolean;
+    footballData: boolean;
+  };
+}
+
+export interface UserPreferences {
+  theme: 'light' | 'dark';
+  country: string;
+  language: string;
+  autoRefresh: boolean;
+  soundEnabled: boolean;
+  browserPushEnabled: boolean;
+  notifyGoals: boolean;
+  notifyBreaking: boolean;
+}
+
+export interface CountryOption {
+  code: string;
+  label: string;
+}
+
+export interface LanguageOption {
+  code: string;
+  label: string;
 }
