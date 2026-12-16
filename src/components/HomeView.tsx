@@ -1,232 +1,602 @@
-import { ArrowRight, RefreshCw } from 'lucide-react';
 import {
-  COUNTRY_OPTIONS,
-  LANGUAGE_OPTIONS,
-  NEWS_CATEGORIES,
-} from '../data/options';
+  ArrowRight,
+  Flame,
+  Globe,
+  Play,
+  Radio,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trophy,
+  Tv,
+} from 'lucide-react';
+import { useState } from 'react';
+import { ALL_SPORTS_CATALOG, NEWS_CATEGORIES } from '../data/options';
 import type {
+  FavoriteSport,
+  FavoriteTeam,
   FootballMatch,
-  NavTab,
+  LiveMediaChannel,
+  NavPage,
   NewsArticle,
   NewsCategory,
-  UserPreferences,
+  NewsRegion,
+  SportCenterResponse,
 } from '../types';
-import { MatchCard } from './MatchCard';
-import { NewsCard } from './NewsCard';
+import { NewsCard, formatRelativeTime } from './NewsCard';
 
 interface HomeViewProps {
-  news: NewsArticle[];
+  articles: NewsArticle[];
+  breaking: NewsArticle[];
+  trending: NewsArticle[];
   matches: FootballMatch[];
-  loadingNews: boolean;
-  loadingMatches: boolean;
-  newsError: string | null;
-  footballError: string | null;
+  liveChannels: LiveMediaChannel[];
+  otherSportsHighlight: SportCenterResponse[];
   newsProvider: string;
-  footballProvider: string;
-  prefs: UserPreferences;
-  savedIds: Set<string>;
-  followedMatchIds: Set<string>;
-  onToggleSave: (article: NewsArticle) => void;
-  onShareArticle: (article: NewsArticle) => void;
-  onToggleFollowMatch: (match: FootballMatch) => void;
-  onNavigate: (tab: NavTab, category?: NewsCategory) => void;
-  onRefreshAll: () => void;
+  sportsProvider: string;
+  lastUpdatedIso: string;
+  loading: boolean;
+  region: NewsRegion;
+  favoriteTeams: FavoriteTeam[];
+  favoriteSports: FavoriteSport[];
+  bookmarkedIds: Set<string>;
+  onRefresh: () => void;
+  onNavigate: (page: NavPage, opts?: { category?: NewsCategory; sportSlug?: string }) => void;
+  onQuickSearch: (query: string) => void;
+  onToggleBookmark: (article: NewsArticle) => void;
+  onOpenArticle: (article: NewsArticle) => void;
+  onOpenMatch: (match: FootballMatch) => void;
+  onOpenLiveChannel: (channelId: string) => void;
 }
 
 export function HomeView({
-  news,
+  articles,
+  breaking,
+  trending,
   matches,
-  loadingNews,
-  loadingMatches,
-  newsError,
-  footballError,
+  liveChannels,
+  otherSportsHighlight,
   newsProvider,
-  footballProvider,
-  prefs,
-  savedIds,
-  followedMatchIds,
-  onToggleSave,
-  onShareArticle,
-  onToggleFollowMatch,
+  sportsProvider,
+  lastUpdatedIso,
+  loading,
+  region,
+  favoriteTeams,
+  favoriteSports,
+  bookmarkedIds,
+  onRefresh,
   onNavigate,
-  onRefreshAll,
+  onQuickSearch,
+  onToggleBookmark,
+  onOpenArticle,
+  onOpenMatch,
+  onOpenLiveChannel,
 }: HomeViewProps) {
-  const countryLabel =
-    COUNTRY_OPTIONS.find((c) => c.code === prefs.country)?.label || 'Global';
-  const langLabel =
-    LANGUAGE_OPTIONS.find((l) => l.code === prefs.language)?.label || 'English';
+  const [searchInput, setSearchInput] = useState('');
+
+  const heroArticle = breaking[0] || articles[0] || null;
+  const latestWorldNews = articles
+    .filter((a) => a.id !== heroArticle?.id)
+    .slice(0, 6);
+
+  // Recommended news prioritizes user's region or favorite sport keywords without inventing items
+  const recommended = articles
+    .filter((a) => {
+      if (a.id === heroArticle?.id) return false;
+      if (region !== 'all' && a.region === region) return true;
+      const favSportHit = favoriteSports.some((s) =>
+        `${a.title} ${a.summary}`.toLowerCase().includes(s.name.toLowerCase())
+      );
+      if (favSportHit) return true;
+      const favTeamHit = favoriteTeams.some((t) =>
+        `${a.title} ${a.summary}`.toLowerCase().includes(t.teamName.toLowerCase())
+      );
+      return favTeamHit;
+    })
+    .slice(0, 4);
+
+  const recommendedList =
+    recommended.length > 0 ? recommended : articles.slice(1, 5);
 
   const liveMatches = matches.filter((m) => m.status === 'live');
   const spotlightMatches =
-    liveMatches.length > 0 ? liveMatches.slice(0, 3) : matches.slice(0, 3);
+    liveMatches.length > 0 ? liveMatches.slice(0, 6) : matches.slice(0, 6);
 
-  const leadArticle = news[0] ?? null;
-  const secondaryArticles = news.slice(1, 7);
+  const popularCategories = NEWS_CATEGORIES.filter(
+    (c) =>
+      c.id !== 'all' &&
+      c.id !== 'breaking' &&
+      ['world', 'politics', 'business', 'technology', 'science', 'economy', 'sports', 'health'].includes(c.id)
+  );
+
+  const submitSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (searchInput.trim()) {
+      onQuickSearch(searchInput.trim());
+    }
+  };
 
   return (
-    <div className="space-y-8">
-      {/* Edition header strip */}
-      <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-stone-200 dark:border-white/10">
-        <div>
-          <p className="text-xs font-medium text-stone-500 dark:text-stone-400">
-            {countryLabel} · {langLabel} · Live Edition
-          </p>
-          <h1 className="mt-1 font-display text-3xl sm:text-4xl font-bold tracking-tight text-stone-950 dark:text-white [text-wrap:balance]">
-            The World. Right Now.
-          </h1>
-        </div>
-
-        <button
-          type="button"
-          onClick={onRefreshAll}
-          className="min-h-[44px] px-4 rounded-xl bg-white dark:bg-[#131720] border border-stone-200 dark:border-white/10 hover:bg-stone-100 dark:hover:bg-white/5 text-xs font-semibold text-stone-800 dark:text-stone-200 inline-flex items-center gap-2 self-start sm:self-auto whitespace-nowrap transition-colors"
-        >
-          <RefreshCw
-            className={`w-3.5 h-3.5 ${
-              loadingNews || loadingMatches ? 'animate-spin' : ''
-            }`}
-          />
-          <span>Refresh live feed</span>
-        </button>
-      </section>
-
-      {/* Live Football Spotlight */}
-      <section aria-label="Live football scoreboard" className="space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-stone-950 dark:text-white">
-              {liveMatches.length > 0
-                ? 'Live Football Scores'
-                : 'Matchday Scoreboard'}
-            </h2>
-            {liveMatches.length > 0 && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-mono font-semibold text-red-600 dark:text-red-400 tabular-nums">
-                <span className="w-2 h-2 rounded-full bg-red-600 dark:bg-red-400 animate-pulse" />
-                {liveMatches.length} live
-              </span>
-            )}
+    <div className="space-y-8 pb-6">
+      {/* 1. Search Bar + Sync Context */}
+      <section className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <form onSubmit={submitSearch} className="flex-1 flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search global news, Ethiopia, clubs, players, Formula 1, tennis..."
+              aria-label="Global search"
+              className="w-full min-h-[44px] pl-10 pr-4 rounded-2xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 text-sm text-stone-950 dark:text-white placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-rose-600"
+            />
           </div>
+          <button
+            type="submit"
+            className="min-h-[44px] px-4 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition-colors shrink-0"
+          >
+            Search
+          </button>
+        </form>
 
+        <div className="flex items-center justify-between sm:justify-end gap-3 text-xs font-mono text-stone-500 dark:text-stone-400">
+          <span className="truncate">
+            Updated{' '}
+            {lastUpdatedIso
+              ? new Date(lastUpdatedIso).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : '—'}
+          </span>
           <button
             type="button"
-            onClick={() => onNavigate('sports')}
-            className="min-h-[40px] px-3 rounded-lg text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 inline-flex items-center gap-1 whitespace-nowrap"
+            onClick={onRefresh}
+            disabled={loading}
+            className="min-h-[40px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#131722] text-stone-700 dark:text-stone-200 inline-flex items-center gap-1.5 hover:border-rose-500/40 transition-colors"
           >
-            <span>All matches</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </section>
+
+      {/* 2. Breaking News Alert Banner */}
+      {breaking.length > 0 && (
+        <section
+          aria-label="Breaking news banner"
+          className="rounded-2xl bg-rose-950/95 dark:bg-rose-950/50 border border-rose-500/30 px-4 py-3 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+        >
+          <button
+            type="button"
+            onClick={() => onOpenArticle(breaking[0])}
+            className="flex items-center gap-3 text-left min-w-0 flex-1 group"
+          >
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold uppercase tracking-wider text-rose-300 shrink-0">
+              <span className="w-2 h-2 rounded-full bg-rose-400 animate-pulse" />
+              Breaking
+            </span>
+            <span className="text-sm font-semibold truncate group-hover:underline">
+              {breaking[0].title}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('world-news', { category: 'breaking' })}
+            className="text-xs font-mono text-rose-200 hover:text-white inline-flex items-center gap-1 shrink-0 self-end sm:self-center"
+          >
+            <span>All breaking ({breaking.length})</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </section>
+      )}
+
+      {/* 3. Top Headlines (Hero + Quick Headlines Column) */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-stone-950 dark:text-white">
+              Top Headlines
+            </h2>
+            <p className="text-xs font-mono text-stone-500 dark:text-stone-400 truncate">
+              Verified feed · {newsProvider}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('world-news')}
+            className="min-h-[40px] px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1"
+          >
+            <span>World News</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {footballError ? (
-          <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 text-sm text-red-700 dark:text-red-300">
-            {footballError}
+        {heroArticle ? (
+          <NewsCard
+            article={heroArticle}
+            variant="hero"
+            isBookmarked={bookmarkedIds.has(heroArticle.id)}
+            onToggleBookmark={onToggleBookmark}
+            onOpenArticle={onOpenArticle}
+          />
+        ) : (
+          <div className="rounded-3xl p-8 bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 text-center text-sm text-stone-500">
+            {loading ? 'Loading live world headlines...' : 'No headlines matched the active filter.'}
           </div>
-        ) : loadingMatches && spotlightMatches.length === 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {[0, 1, 2].map((i) => (
-              <div
-                key={i}
-                className="h-44 rounded-2xl bg-stone-200/70 dark:bg-white/5 animate-pulse"
-              />
+        )}
+      </section>
+
+      {/* Live TV & Video Streaming Strip */}
+      {liveChannels.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Tv className="w-5 h-5 text-rose-600 dark:text-rose-400" />
+              <div>
+                <h2 className="font-display text-xl sm:text-2xl font-bold text-stone-950 dark:text-white">
+                  Live News TV &amp; Video Streams
+                </h2>
+                <p className="text-xs font-mono text-stone-500 dark:text-stone-400">
+                  Authorized HLS &amp; YouTube Live broadcasts · Tap to watch in-app
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('live-tv')}
+              className="min-h-[40px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+            >
+              <span>Open Live TV</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {liveChannels
+              .filter((c) => c.status === 'live')
+              .slice(0, 4)
+              .map((ch) => (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => onOpenLiveChannel(ch.id)}
+                  className="text-left p-4 rounded-2xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 hover:border-rose-500/40 space-y-2 transition-all"
+                >
+                  <div className="flex items-center justify-between text-[11px] font-mono">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-rose-600 dark:text-rose-400">
+                      <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                      LIVE {ch.format.toUpperCase()}
+                    </span>
+                    <Play className="w-3.5 h-3.5 text-rose-500" />
+                  </div>
+                  <p className="text-sm font-bold text-stone-950 dark:text-white truncate">
+                    {ch.name}
+                  </p>
+                  <p className="text-[11px] font-mono text-stone-500 dark:text-stone-400 truncate">
+                    {ch.country} · {ch.category}
+                  </p>
+                </button>
+              ))}
+          </div>
+        </section>
+      )}
+
+      {/* 4. Live Sports Scoreboard Strip & 5. Football Live Section */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <Radio className="w-5 h-5 text-emerald-500" />
+            <div>
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-stone-950 dark:text-white">
+                Football Live &amp; Scoreboard
+              </h2>
+              <p className="text-xs font-mono text-stone-500 dark:text-stone-400">
+                {sportsProvider} · {liveMatches.length} live now · {matches.length} fixtures
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('football')}
+              className="min-h-[40px] px-3 rounded-xl bg-stone-900 text-white dark:bg-white dark:text-stone-950 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <span>Football Center</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('live-sports')}
+              className="min-h-[40px] px-3 rounded-xl border border-stone-200 dark:border-white/15 text-xs font-semibold text-stone-700 dark:text-stone-200"
+            >
+              Live Sports
+            </button>
+          </div>
+        </div>
+
+        {spotlightMatches.length > 0 ? (
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {spotlightMatches.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onOpenMatch(m)}
+                className="text-left p-4 rounded-2xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 hover:border-emerald-500/40 transition-all space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                  <span className="text-stone-500 dark:text-stone-400 truncate">
+                    {m.league}
+                  </span>
+                  <span
+                    className={`font-bold uppercase shrink-0 ${
+                      m.status === 'live'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : m.status === 'completed'
+                        ? 'text-stone-500 dark:text-stone-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {m.status === 'live' ? `● ${m.statusLabel}` : m.statusLabel}
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-stone-950 dark:text-white truncate">
+                      {m.homeTeam.shortName}
+                    </span>
+                    <span className="font-mono text-base font-bold tabular-nums text-stone-950 dark:text-white">
+                      {m.homeTeam.score ?? '—'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-stone-950 dark:text-white truncate">
+                      {m.awayTeam.shortName}
+                    </span>
+                    <span className="font-mono text-base font-bold tabular-nums text-stone-950 dark:text-white">
+                      {m.awayTeam.score ?? '—'}
+                    </span>
+                  </div>
+                </div>
+              </button>
             ))}
           </div>
-        ) : spotlightMatches.length === 0 ? (
-          <div className="p-6 rounded-2xl bg-white dark:bg-[#131720] border border-stone-200 dark:border-white/10 text-sm text-stone-500 dark:text-stone-400">
-            No scheduled fixtures returned right now from {footballProvider}.
-          </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {spotlightMatches.map((match) => (
-              <MatchCard
-                key={match.id}
-                match={match}
-                isFollowed={followedMatchIds.has(match.id)}
-                onToggleFollow={onToggleFollowMatch}
-              />
+          <div className="rounded-2xl p-6 bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 text-sm text-stone-500 dark:text-stone-400">
+            No live or scheduled football fixtures returned for this UTC window. Open Football Center to inspect yesterday/tomorrow schedules or Bundesliga standings.
+          </div>
+        )}
+      </section>
+
+      {/* 6. Other Sports Section */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Trophy className="w-5 h-5 text-amber-500" />
+            <div>
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-stone-950 dark:text-white">
+                All-Sports Pulse (21 Sports)
+              </h2>
+              <p className="text-xs font-mono text-stone-500 dark:text-stone-400">
+                Cricket, Formula 1, Baseball, Ice Hockey, Basketball, Tennis, Athletics &amp; more
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('other-sports')}
+            className="min-h-[40px] px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 inline-flex items-center gap-1"
+          >
+            <span>Explore All 21</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+          {ALL_SPORTS_CATALOG.filter((s) => s.slug !== 'football')
+            .slice(0, 14)
+            .map((sport) => (
+              <button
+                key={sport.slug}
+                type="button"
+                onClick={() => onNavigate('other-sports', { sportSlug: sport.slug })}
+                className="min-h-[44px] px-3.5 rounded-xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 hover:border-rose-500/40 text-xs font-semibold text-stone-800 dark:text-stone-200 whitespace-nowrap shrink-0 flex items-center gap-2"
+              >
+                {sport.hasLiveScoreboard && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                )}
+                <span>{sport.name}</span>
+              </button>
+            ))}
+        </div>
+
+        {otherSportsHighlight.length > 0 && (
+          <div className="grid md:grid-cols-2 gap-3">
+            {otherSportsHighlight.map((sc) => (
+              <div
+                key={sc.sport.slug}
+                className="p-4 rounded-2xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-stone-950 dark:text-white">
+                      {sc.sport.name}
+                    </h3>
+                    <p className="text-[11px] font-mono text-stone-500 dark:text-stone-400">
+                      {sc.availabilityMessage}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('other-sports', { sportSlug: sc.sport.slug })}
+                    className="text-xs font-semibold text-rose-600 dark:text-rose-400 shrink-0"
+                  >
+                    Open →
+                  </button>
+                </div>
+
+                {sc.standingsOrResults.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {sc.standingsOrResults.slice(0, 4).map((r) => (
+                      <div
+                        key={r.position + r.name}
+                        className="flex items-center justify-between text-xs py-1 border-b border-stone-100 dark:border-white/5 last:border-b-0"
+                      >
+                        <span className="font-mono text-stone-500 w-8">{r.position}</span>
+                        <span className="font-semibold text-stone-900 dark:text-stone-100 flex-1 truncate">
+                          {r.name}
+                        </span>
+                        <span className="font-mono text-stone-500 dark:text-stone-400">
+                          {r.metric}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : sc.matches.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {sc.matches.slice(0, 3).map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex items-center justify-between text-xs py-1 border-b border-stone-100 dark:border-white/5 last:border-b-0"
+                      >
+                        <span className="truncate font-medium text-stone-900 dark:text-stone-100">
+                          {m.homeTeam.shortName} vs {m.awayTeam.shortName}
+                        </span>
+                        <span className="font-mono font-bold text-stone-700 dark:text-stone-300 shrink-0 ml-2">
+                          {m.homeTeam.score !== null && m.awayTeam.score !== null
+                            ? `${m.homeTeam.score}–${m.awayTeam.score}`
+                            : m.statusLabel}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : sc.dispatches[0] ? (
+                  <p className="text-xs text-stone-600 dark:text-stone-300 line-clamp-2">
+                    {sc.dispatches[0].title}
+                  </p>
+                ) : null}
+              </div>
             ))}
           </div>
         )}
       </section>
 
-      {/* Quick Category Jump */}
-      <section aria-label="News categories" className="space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-stone-950 dark:text-white">
-            Breaking Global News
+      {/* 7. Popular Categories */}
+      <section className="space-y-3">
+        <div className="flex items-center gap-2">
+          <Globe className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+          <h2 className="font-display text-lg sm:text-xl font-bold text-stone-950 dark:text-white">
+            Popular Categories
           </h2>
-          <button
-            type="button"
-            onClick={() => onNavigate('news', 'all')}
-            className="min-h-[40px] px-3 rounded-lg text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 inline-flex items-center gap-1 whitespace-nowrap"
-          >
-            <span>Browse all categories</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
         </div>
-
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-          {NEWS_CATEGORIES.filter((c) => c.id !== 'all').map((cat) => (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {popularCategories.map((cat) => (
             <button
               key={cat.id}
               type="button"
-              onClick={() => onNavigate('news', cat.id)}
-              className="min-h-[40px] px-4 rounded-xl bg-white dark:bg-[#131720] border border-stone-200 dark:border-white/10 hover:border-red-500/50 text-xs font-semibold text-stone-700 dark:text-stone-200 whitespace-nowrap shrink-0 transition-colors"
+              onClick={() => onNavigate('world-news', { category: cat.id })}
+              className="min-h-[44px] px-4 rounded-xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 hover:border-rose-500/40 text-left flex items-center justify-between text-sm font-semibold text-stone-900 dark:text-stone-100 transition-colors"
             >
-              {cat.label}
+              <span>{cat.label}</span>
+              <ArrowRight className="w-3.5 h-3.5 text-stone-400" />
             </button>
           ))}
         </div>
+      </section>
 
-        {newsError ? (
-          <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 text-sm text-red-700 dark:text-red-300">
-            {newsError}
+      {/* 8. Latest World News + 9. Trending Stories */}
+      <section className="grid lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-8 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-stone-950 dark:text-white">
+              Latest World News
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('world-news')}
+              className="text-xs font-semibold text-rose-600 dark:text-rose-400"
+            >
+              View All Regions →
+            </button>
           </div>
-        ) : loadingNews && news.length === 0 ? (
-          <div className="space-y-4">
-            <div className="h-72 rounded-2xl bg-stone-200/70 dark:bg-white/5 animate-pulse" />
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {[0, 1, 2].map((i) => (
-                <div
-                  key={i}
-                  className="h-56 rounded-2xl bg-stone-200/70 dark:bg-white/5 animate-pulse"
+          <div className="grid sm:grid-cols-2 gap-4">
+            {latestWorldNews.map((art) => (
+              <NewsCard
+                key={art.id}
+                article={art}
+                isBookmarked={bookmarkedIds.has(art.id)}
+                onToggleBookmark={onToggleBookmark}
+                onOpenArticle={onOpenArticle}
+              />
+            ))}
+          </div>
+        </div>
+
+        <aside className="lg:col-span-4 space-y-4">
+          <div className="rounded-2xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 p-5">
+            <div className="flex items-center gap-2 mb-3">
+              <Flame className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+              <h3 className="font-display text-lg font-bold text-stone-950 dark:text-white">
+                Trending Stories
+              </h3>
+            </div>
+            <div>
+              {trending.slice(0, 6).map((art) => (
+                <NewsCard
+                  key={art.id}
+                  article={art}
+                  variant="compact"
+                  isBookmarked={bookmarkedIds.has(art.id)}
+                  onToggleBookmark={onToggleBookmark}
+                  onOpenArticle={onOpenArticle}
                 />
               ))}
             </div>
           </div>
-        ) : !leadArticle ? (
-          <div className="p-6 rounded-2xl bg-white dark:bg-[#131720] border border-stone-200 dark:border-white/10 text-sm text-stone-500 dark:text-stone-400">
-            No live dispatches matched this region and language yet ({newsProvider}).
-          </div>
-        ) : (
-          <div className="space-y-5">
-            <NewsCard
-              article={leadArticle}
-              featured
-              isSaved={savedIds.has(leadArticle.id)}
-              onToggleSave={onToggleSave}
-              onShare={onShareArticle}
-            />
 
-            {secondaryArticles.length > 0 && (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {secondaryArticles.map((art) => (
-                  <NewsCard
-                    key={art.id}
-                    article={art}
-                    isSaved={savedIds.has(art.id)}
-                    onToggleSave={onToggleSave}
-                    onShare={onShareArticle}
-                  />
-                ))}
+          {/* 10. Recommended News */}
+          <div className="rounded-2xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 p-5">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-500" />
+                <h3 className="font-display text-lg font-bold text-stone-950 dark:text-white">
+                  Recommended For You
+                </h3>
               </div>
-            )}
+              <span className="text-[11px] font-mono text-stone-400">
+                {region === 'all' ? 'Global' : region}
+              </span>
+            </div>
+            <div>
+              {recommendedList.map((art) => (
+                <div
+                  key={art.id}
+                  onClick={() => onOpenArticle(art)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onOpenArticle(art);
+                    }
+                  }}
+                  className="py-3 border-b border-stone-100 dark:border-white/5 last:border-b-0 cursor-pointer group"
+                >
+                  <p className="text-xs font-mono text-stone-500 dark:text-stone-400 mb-1">
+                    {art.sourceName} · {formatRelativeTime(art.publishedAt)}
+                  </p>
+                  <p className="text-sm font-semibold text-stone-900 dark:text-stone-100 group-hover:text-rose-600 dark:group-hover:text-rose-400 line-clamp-2">
+                    {art.title}
+                  </p>
+                </div>
+              ))}
+            </div>
           </div>
-        )}
+        </aside>
       </section>
-
-      <p className="text-xs text-stone-500 dark:text-stone-400">
-        Live sources: {newsProvider} · {footballProvider}
-      </p>
     </div>
   );
 }

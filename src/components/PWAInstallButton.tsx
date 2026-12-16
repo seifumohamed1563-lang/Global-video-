@@ -31,7 +31,7 @@ export function PWAInstallButton({
       <button
         type="button"
         onClick={handleClick}
-        className={`inline-flex items-center justify-center gap-2 rounded-xl bg-stone-900 text-white hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-950 dark:hover:bg-white font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 ${
+        className={`inline-flex items-center justify-center gap-2 rounded-xl bg-stone-900 text-white hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-950 dark:hover:bg-white font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 ${
           compact ? 'min-h-[40px] px-3 text-xs' : 'min-h-[44px] px-4 text-xs'
         } ${className}`}
       >
@@ -40,7 +40,7 @@ export function PWAInstallButton({
         ) : (
           <Download className="w-3.5 h-3.5" />
         )}
-        <span>{isIOS ? 'Install on iOS' : 'Install App'}</span>
+        <span>{isIOS ? 'Install iOS' : 'Install App'}</span>
       </button>
 
       {showGuide && (
@@ -49,7 +49,7 @@ export function PWAInstallButton({
           onClick={() => setShowGuide(false)}
           role="dialog"
           aria-modal="true"
-          aria-label="Install WHAT'S NEW app"
+          aria-label="Install YOURSNWEWS app"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -64,7 +64,7 @@ export function PWAInstallButton({
                   className="w-7 h-7 rounded-lg"
                 />
                 <h3 className="text-base font-display font-bold tracking-tight">
-                  Install WHAT&apos;S NEW
+                  Install YOURSNWEWS
                 </h3>
               </div>
               <button
@@ -93,16 +93,16 @@ export function PWAInstallButton({
             ) : (
               <div className="space-y-2.5 text-sm text-stone-700 dark:text-stone-300 leading-relaxed">
                 <div className="flex items-start gap-2.5 p-3 rounded-xl bg-stone-100 dark:bg-white/5 border border-stone-200 dark:border-white/10">
-                  <Smartphone className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                  <Smartphone className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                   <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
-                    On Android Chrome, open this URL directly in Chrome to install
-                    WHAT&apos;S NEW to your home screen for full-screen mobile
-                    reading.
+                    On Android Chrome, tap the browser menu and select{' '}
+                    <strong>Install app</strong> to run YOURSNWEWS like a native
+                    Android app with offline reading.
                   </p>
                 </div>
                 <ol className="space-y-2 text-sm list-decimal list-inside">
                   <li>
-                    Tap the browser menu (<strong>⋮</strong> in Android Chrome).
+                    Tap the browser menu (<strong>⋮</strong> in Chrome).
                   </li>
                   <li>
                     Select <strong>Install app</strong> or{' '}
@@ -115,7 +115,7 @@ export function PWAInstallButton({
             <button
               type="button"
               onClick={() => setShowGuide(false)}
-              className="w-full min-h-[44px] rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold text-sm transition-colors"
+              className="w-full min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm transition-colors"
             >
               Got it
             </button>

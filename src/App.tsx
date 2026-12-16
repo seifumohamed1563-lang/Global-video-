@@ -1,65 +1,102 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  Bookmark,
+  Globe,
   Home,
+  Info,
+  Menu,
   Moon,
-  Newspaper,
+  Radio,
   Search,
+  Settings,
+  Shield,
   Sun,
   Trophy,
+  Tv,
   User,
   X,
 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AboutView } from './components/AboutView';
+import { AllSportsView } from './components/AllSportsView';
+import { ArticleDetailModal } from './components/ArticleDetailModal';
+import { BookmarksView } from './components/BookmarksView';
+import { FootballCenterView } from './components/FootballCenterView';
 import { HomeView } from './components/HomeView';
-import { LiveSportsView } from './components/LiveSportsView';
-import { NewsView } from './components/NewsView';
+import { LiveTVView } from './components/LiveTVView';
+import { MatchDetailModal } from './components/MatchDetailModal';
 import { NotificationsSheet } from './components/NotificationsSheet';
+import { NotificationsView } from './components/NotificationsView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProfileView } from './components/ProfileView';
 import { SearchView } from './components/SearchView';
+import { SettingsView } from './components/SettingsView';
+import { WorldNewsView } from './components/WorldNewsView';
 import {
-  fetchFootballMatches,
-  fetchHealthStatus,
+  addFavoriteSport,
+  addFavoriteTeam,
+  fetchCurrentUser,
+  fetchFootball,
+  fetchHealth,
+  fetchLiveMediaChannels,
   fetchNews,
+  fetchReadingHistory,
+  fetchSportCenter,
+  fetchUserBookmarks,
+  fetchUserFavorites,
+  recordReadingHistory,
+  removeFavoriteSport,
+  removeFavoriteTeam,
+  removeUserBookmark,
+  saveUserBookmark,
+  saveUserPreferences,
 } from './services/apiClient';
 import {
+  isNotificationSoundMuted,
   playNotificationChime,
   setNotificationSoundMuted,
 } from './services/notificationSound';
 import {
-  getBrowserPushStatus,
   requestBrowserPushPermission,
   triggerBrowserPushNotification,
-  type BrowserPushStatus,
 } from './services/pushNotifications';
 import type {
   AppNotification,
+  FavoriteSport,
+  FavoriteTeam,
   FootballMatch,
-  HealthStatus,
-  NavTab,
+  HealthResponse,
+  LiveMediaChannel,
+  NavPage,
   NewsArticle,
   NewsCategory,
+  NewsRegion,
+  ReadingHistoryItem,
+  SportCenterResponse,
+  UserAccount,
   UserPreferences,
 } from './types';
 
-const PREFS_KEY = 'whatsnew_prefs_v1';
-const SAVED_ARTICLES_KEY = 'whatsnew_saved_articles_v1';
-const FOLLOWED_MATCHES_KEY = 'whatsnew_followed_matches_v1';
-const NOTIFS_KEY = 'whatsnew_notifications_v1';
+const PREFS_KEY = 'yoursnwews_prefs_v1';
+const GUEST_BOOKMARKS_KEY = 'yoursnwews_guest_bookmarks_v1';
+const GUEST_TEAMS_KEY = 'yoursnwews_guest_teams_v1';
+const GUEST_SPORTS_KEY = 'yoursnwews_guest_sports_v1';
+const GUEST_HISTORY_KEY = 'yoursnwews_guest_history_v1';
 
 const DEFAULT_PREFS: UserPreferences = {
   theme: 'dark',
+  region: 'all',
   country: 'GLOBAL',
   language: 'en',
   autoRefresh: true,
-  soundEnabled: true,
-  browserPushEnabled: false,
-  notifyGoals: true,
   notifyBreaking: true,
+  notifyMatches: true,
+  notifyResults: true,
+  notifyArticles: true,
+  browserPush: false,
 };
 
-function loadJsonStorage<T>(key: string, fallback: T): T {
-  if (typeof window === 'undefined') return fallback;
+function loadJson<T>(key: string, fallback: T): T {
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return fallback;
@@ -69,682 +106,823 @@ function loadJsonStorage<T>(key: string, fallback: T): T {
   }
 }
 
-function saveJsonStorage(key: string, value: unknown): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore quota errors
-  }
-}
-
-function todayUtc(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 export default function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>('home');
-  const [selectedCategory, setSelectedCategory] = useState<NewsCategory>('all');
-  const [showSavedOnly, setShowSavedOnly] = useState(false);
+  const [preferences, setPreferences] = useState<UserPreferences>(() => ({
+    ...DEFAULT_PREFS,
+    ...loadJson<Partial<UserPreferences>>(PREFS_KEY, {}),
+  }));
 
-  const [prefs, setPrefs] = useState<UserPreferences>(() => {
-    const stored = loadJsonStorage<Partial<UserPreferences>>(PREFS_KEY, {});
-    const systemDark =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-    return {
-      ...DEFAULT_PREFS,
-      theme: systemDark ? 'dark' : 'light',
-      ...stored,
-    };
-  });
+  const [page, setPage] = useState<NavPage>('home');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [alertsSheetOpen, setAlertsSheetOpen] = useState(false);
 
-  const [savedArticles, setSavedArticles] = useState<NewsArticle[]>(() =>
-    loadJsonStorage<NewsArticle[]>(SAVED_ARTICLES_KEY, [])
-  );
-  const [followedMatchIds, setFollowedMatchIds] = useState<string[]>(() =>
-    loadJsonStorage<string[]>(FOLLOWED_MATCHES_KEY, [])
-  );
-  const [notifications, setNotifications] = useState<AppNotification[]>(() =>
-    loadJsonStorage<AppNotification[]>(NOTIFS_KEY, [])
-  );
+  // Filters & navigation context
+  const [region, setRegion] = useState<NewsRegion>(preferences.region);
+  const [category, setCategory] = useState<NewsCategory>('all');
+  const [country, setCountry] = useState<string>(preferences.country);
+  const [language, setLanguage] = useState<string>(preferences.language);
+  const [selectedSportSlug, setSelectedSportSlug] = useState('formula-1');
+  const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
 
-  const [news, setNews] = useState<NewsArticle[]>([]);
-  const [newsProvider, setNewsProvider] = useState('Global Public RSS');
+  // News state
+  const [articles, setArticles] = useState<NewsArticle[]>([]);
+  const [breaking, setBreaking] = useState<NewsArticle[]>([]);
+  const [trending, setTrending] = useState<NewsArticle[]>([]);
+  const [newsTotal, setNewsTotal] = useState(0);
+  const [newsHasMore, setNewsHasMore] = useState(false);
+  const [newsPage, setNewsPage] = useState(1);
+  const [newsProvider, setNewsProvider] = useState('Global Trusted Wires');
+  const [newsFetchedAt, setNewsFetchedAt] = useState('');
   const [loadingNews, setLoadingNews] = useState(true);
-  const [newsError, setNewsError] = useState<string | null>(null);
+  const [loadingMoreNews, setLoadingMoreNews] = useState(false);
 
-  const [matchesDate, setMatchesDate] = useState<string>(() => todayUtc());
+  // Sports & Live Media state
   const [matches, setMatches] = useState<FootballMatch[]>([]);
-  const [matchCounts, setMatchCounts] = useState({
-    live: 0,
-    upcoming: 0,
-    completed: 0,
-  });
-  const [footballProvider, setFootballProvider] = useState(
-    'BBC Sport Live & OpenLigaDB'
-  );
-  const [loadingMatches, setLoadingMatches] = useState(true);
-  const [footballError, setFootballError] = useState<string | null>(null);
+  const [sportsProvider, setSportsProvider] = useState('BBC Sport Live & OpenLigaDB');
+  const [otherSportsHighlight, setOtherSportsHighlight] = useState<SportCenterResponse[]>([]);
+  const [liveChannels, setLiveChannels] = useState<LiveMediaChannel[]>([]);
+  const [health, setHealth] = useState<HealthResponse | null>(null);
 
-  const [healthStatus, setHealthStatus] = useState<HealthStatus | null>(null);
-  const [pushStatus, setPushStatus] = useState<BrowserPushStatus>(() =>
-    getBrowserPushStatus()
-  );
-  const [notifOpen, setNotifOpen] = useState(false);
-  const [bannerToast, setBannerToast] = useState<{
-    id: string;
-    title: string;
-    body: string;
-    targetTab?: NavTab;
-  } | null>(null);
+  // Modals
+  const [activeArticle, setActiveArticle] = useState<NewsArticle | null>(null);
+  const [activeMatch, setActiveMatch] = useState<FootballMatch | null>(null);
 
+  // User & Personal Library
+  const [user, setUser] = useState<UserAccount | null>(null);
+  const [bookmarks, setBookmarks] = useState<NewsArticle[]>(() =>
+    loadJson<NewsArticle[]>(GUEST_BOOKMARKS_KEY, [])
+  );
+  const [favoriteTeams, setFavoriteTeams] = useState<FavoriteTeam[]>(() =>
+    loadJson<FavoriteTeam[]>(GUEST_TEAMS_KEY, [])
+  );
+  const [favoriteSports, setFavoriteSports] = useState<FavoriteSport[]>(() =>
+    loadJson<FavoriteSport[]>(GUEST_SPORTS_KEY, [])
+  );
+  const [history, setHistory] = useState<ReadingHistoryItem[]>(() =>
+    loadJson<ReadingHistoryItem[]>(GUEST_HISTORY_KEY, [])
+  );
+
+  // Notifications
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [soundMuted, setSoundMuted] = useState(() => isNotificationSoundMuted());
+  const seenBreakingRef = useRef<Set<string>>(new Set());
   const prevScoresRef = useRef<Map<string, string>>(new Map());
-  const seenBreakingIdsRef = useRef<Set<string>>(new Set());
-  const toastTimerRef = useRef<number | null>(null);
 
-  // Sync dark/light class on <html> and theme-color meta for Android Chrome
+  // Apply Tailwind dark class
   useEffect(() => {
     const root = document.documentElement;
-    if (prefs.theme === 'dark') {
+    if (preferences.theme === 'dark') {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
     }
-    const themeMeta = document.querySelector('meta[name="theme-color"]');
-    if (themeMeta) {
-      themeMeta.setAttribute(
-        'content',
-        prefs.theme === 'dark' ? '#0B0D11' : '#FAFAF9'
-      );
+    try {
+      window.localStorage.setItem(PREFS_KEY, JSON.stringify(preferences));
+    } catch {
+      // ignore
     }
-    setNotificationSoundMuted(!prefs.soundEnabled);
-    saveJsonStorage(PREFS_KEY, prefs);
-  }, [prefs]);
+  }, [preferences]);
 
+  const syncSignedInLibrary = useCallback(async () => {
+    try {
+      const [bm, fav, hist] = await Promise.all([
+        fetchUserBookmarks(),
+        fetchUserFavorites(),
+        fetchReadingHistory(),
+      ]);
+      setBookmarks(bm.items);
+      setFavoriteTeams(fav.teams);
+      setFavoriteSports(fav.sports);
+      setHistory(hist.items);
+    } catch {
+      // keep existing state
+    }
+  }, []);
+
+  // Bootstrap session + health + sport highlights
   useEffect(() => {
-    saveJsonStorage(SAVED_ARTICLES_KEY, savedArticles);
-  }, [savedArticles]);
+    fetchHealth().then(setHealth).catch(() => {});
+    fetchCurrentUser()
+      .then((res) => {
+        if (res.user) {
+          setUser(res.user);
+          syncSignedInLibrary();
+        }
+      })
+      .catch(() => {});
+    Promise.all([fetchSportCenter('formula-1'), fetchSportCenter('cricket')])
+      .then(setOtherSportsHighlight)
+      .catch(() => {});
+    fetchLiveMediaChannels()
+      .then((res) => setLiveChannels(res.channels))
+      .catch(() => {});
+  }, [syncSignedInLibrary]);
 
-  useEffect(() => {
-    saveJsonStorage(FOLLOWED_MATCHES_KEY, followedMatchIds);
-  }, [followedMatchIds]);
-
-  useEffect(() => {
-    saveJsonStorage(NOTIFS_KEY, notifications);
-  }, [notifications]);
-
-  const showToast = useCallback(
-    (title: string, body: string, targetTab?: NavTab) => {
-      if (toastTimerRef.current) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-      setBannerToast({
-        id: `toast-${Date.now()}`,
-        title,
-        body,
-        targetTab,
-      });
-      toastTimerRef.current = window.setTimeout(() => {
-        setBannerToast(null);
-      }, 4500);
-    },
-    []
-  );
-
-  const pushNotification = useCallback(
-    (notif: Omit<AppNotification, 'id' | 'timestamp' | 'read'>) => {
-      const full: AppNotification = {
-        ...notif,
-        id: `n-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        timestamp: new Date().toISOString(),
+  const pushAlert = useCallback(
+    (alert: Omit<AppNotification, 'id' | 'createdAt' | 'read'>) => {
+      const entry: AppNotification = {
+        ...alert,
+        id: `n_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        createdAt: new Date().toISOString(),
         read: false,
       };
-      setNotifications((prev) => [full, ...prev].slice(0, 60));
-      if (prefs.soundEnabled) {
-        playNotificationChime(notif.kind === 'goal' ? 'live' : 'activity');
-      }
-      showToast(notif.title, notif.body, notif.targetTab);
-      if (prefs.browserPushEnabled) {
+      setNotifications((prev) => [entry, ...prev].slice(0, 60));
+      playNotificationChime(alert.type === 'breaking' ? 'live' : 'activity');
+      if (preferences.browserPush) {
         triggerBrowserPushNotification({
-          title: notif.title,
-          body: notif.body,
-          tag: full.id,
-        }).catch(() => {});
+          title: alert.title,
+          body: alert.body,
+          tag: alert.type,
+        });
       }
     },
-    [prefs.browserPushEnabled, prefs.soundEnabled, showToast]
+    [preferences.browserPush]
   );
 
-  const loadNews = useCallback(
-    async (force = false) => {
-      setLoadingNews(true);
-      setNewsError(null);
-      try {
-        const res = await fetchNews({
-          category: activeTab === 'news' ? selectedCategory : 'all',
-          country: prefs.country,
-          language: prefs.language,
-          force,
-        });
-        setNews(res.items);
-        setNewsProvider(res.provider);
-
-        // Notify on fresh breaking headline after initial load
-        if (seenBreakingIdsRef.current.size > 0 && prefs.notifyBreaking) {
-          const freshBreaking = res.items.find(
-            (item) =>
-              item.isBreaking && !seenBreakingIdsRef.current.has(item.id)
-          );
-          if (freshBreaking) {
-            pushNotification({
-              kind: 'breaking',
-              title: `Breaking · ${freshBreaking.sourceName}`,
-              body: freshBreaking.title,
-              linkUrl: freshBreaking.url,
-              targetTab: 'news',
-            });
-          }
-        }
-        res.items.forEach((i) => seenBreakingIdsRef.current.add(i.id));
-      } catch (err) {
-        setNewsError(
-          err instanceof Error ? err.message : 'Could not fetch live news.'
-        );
-      } finally {
-        setLoadingNews(false);
+  const loadFeed = useCallback(
+    async (opts: { force?: boolean; appendPage?: number } = {}) => {
+      const targetPage = opts.appendPage || 1;
+      if (targetPage > 1) {
+        setLoadingMoreNews(true);
+      } else {
+        setLoadingNews(true);
       }
-    },
-    [
-      activeTab,
-      selectedCategory,
-      prefs.country,
-      prefs.language,
-      prefs.notifyBreaking,
-      pushNotification,
-    ]
-  );
 
-  const loadFootball = useCallback(
-    async (force = false) => {
-      setLoadingMatches(true);
-      setFootballError(null);
       try {
-        const res = await fetchFootballMatches({
-          date: matchesDate,
-          filter: 'all',
-          force,
-        });
-        setMatches(res.matches);
-        setMatchCounts(res.counts);
-        setFootballProvider(res.provider);
+        const [newsData, fbData, mediaData] = await Promise.all([
+          fetchNews({
+            category,
+            region,
+            country,
+            lang: language,
+            page: targetPage,
+            limit: 18,
+            force: opts.force,
+          }),
+          targetPage === 1
+            ? fetchFootball({ force: opts.force })
+            : Promise.resolve(null),
+          targetPage === 1
+            ? fetchLiveMediaChannels({ force: opts.force }).catch(() => null)
+            : Promise.resolve(null),
+        ]);
 
-        // Detect live score / status changes on followed matches (or live matches)
-        const followedSet = new Set(followedMatchIds);
-        if (prevScoresRef.current.size > 0 && prefs.notifyGoals) {
-          for (const m of res.matches) {
-            const sig = `${m.status}|${m.homeTeam.score ?? ''}-${m.awayTeam.score ?? ''}`;
-            const prevSig = prevScoresRef.current.get(m.id);
-            if (prevSig && prevSig !== sig) {
-              const shouldAlert = followedSet.has(m.id) || m.status === 'live';
-              if (shouldAlert && m.homeTeam.score !== null && m.awayTeam.score !== null) {
-                pushNotification({
-                  kind: m.status === 'completed' ? 'full_time' : 'goal',
-                  title: `${m.homeTeam.shortName} ${m.homeTeam.score} - ${m.awayTeam.score} ${m.awayTeam.shortName}`,
-                  body:
-                    m.status === 'completed'
-                      ? `Full time in ${m.league}`
-                      : `Live update (${m.statusLabel}) · ${m.league}`,
-                  targetTab: 'sports',
+        if (targetPage > 1) {
+          setArticles((prev) => {
+            const seen = new Set(prev.map((p) => p.id));
+            return [...prev, ...newsData.items.filter((i) => !seen.has(i.id))];
+          });
+        } else {
+          setArticles(newsData.items);
+          setBreaking(newsData.breaking);
+          setTrending(newsData.trending);
+          setNewsProvider(newsData.provider);
+          setNewsFetchedAt(newsData.fetchedAt);
+
+          if (seenBreakingRef.current.size === 0) {
+            newsData.breaking.forEach((b) => seenBreakingRef.current.add(b.id));
+          } else if (preferences.notifyBreaking) {
+            for (const b of newsData.breaking.slice(0, 2)) {
+              if (!seenBreakingRef.current.has(b.id)) {
+                seenBreakingRef.current.add(b.id);
+                pushAlert({
+                  type: 'breaking',
+                  title: `Breaking · ${b.sourceName}`,
+                  body: b.title,
+                  targetPage: 'world-news',
                 });
               }
             }
           }
         }
-        const nextMap = new Map<string, string>();
-        for (const m of res.matches) {
-          nextMap.set(
-            m.id,
-            `${m.status}|${m.homeTeam.score ?? ''}-${m.awayTeam.score ?? ''}`
-          );
+
+        setNewsTotal(newsData.total);
+        setNewsHasMore(newsData.hasMore);
+        setNewsPage(targetPage);
+
+        if (fbData) {
+          setMatches(fbData.matches);
+          setSportsProvider(fbData.provider);
+
+          if (prevScoresRef.current.size === 0) {
+            fbData.matches.forEach((m) =>
+              prevScoresRef.current.set(
+                m.id,
+                `${m.status}:${m.homeTeam.score}-${m.awayTeam.score}`
+              )
+            );
+          } else {
+            for (const m of fbData.matches) {
+              const sig = `${m.status}:${m.homeTeam.score}-${m.awayTeam.score}`;
+              const prevSig = prevScoresRef.current.get(m.id);
+              if (prevSig && prevSig !== sig) {
+                prevScoresRef.current.set(m.id, sig);
+                if (m.status === 'live' && preferences.notifyMatches) {
+                  pushAlert({
+                    type: 'match',
+                    title: `${m.league} Live Score Update`,
+                    body: `${m.homeTeam.shortName} ${m.homeTeam.score ?? 0} - ${m.awayTeam.score ?? 0} ${m.awayTeam.shortName}`,
+                    targetPage: 'football',
+                  });
+                } else if (m.status === 'completed' && preferences.notifyResults) {
+                  pushAlert({
+                    type: 'result',
+                    title: `Final Result · ${m.league}`,
+                    body: `${m.homeTeam.shortName} ${m.homeTeam.score ?? 0} - ${m.awayTeam.score ?? 0} ${m.awayTeam.shortName}`,
+                    targetPage: 'football',
+                  });
+                }
+              }
+            }
+          }
         }
-        prevScoresRef.current = nextMap;
-      } catch (err) {
-        setFootballError(
-          err instanceof Error
-            ? err.message
-            : 'Could not fetch live football matches.'
-        );
+
+        if (mediaData) {
+          setLiveChannels(mediaData.channels);
+        }
+      } catch {
+        // retain prior state on transient error
       } finally {
-        setLoadingMatches(false);
+        setLoadingNews(false);
+        setLoadingMoreNews(false);
       }
     },
-    [matchesDate, followedMatchIds, prefs.notifyGoals, pushNotification]
+    [
+      category,
+      region,
+      country,
+      language,
+      preferences.notifyBreaking,
+      preferences.notifyMatches,
+      preferences.notifyResults,
+      pushAlert,
+    ]
   );
 
-  // Initial load + health check
   useEffect(() => {
-    fetchHealthStatus().then((h) => {
-      if (h) setHealthStatus(h);
-    });
-  }, []);
+    loadFeed({ force: false, appendPage: 1 });
+  }, [loadFeed]);
 
+  // Auto-refresh interval (60s)
   useEffect(() => {
-    loadNews(false);
-  }, [loadNews]);
+    if (!preferences.autoRefresh) return;
+    const id = window.setInterval(() => {
+      loadFeed({ force: true, appendPage: 1 });
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [preferences.autoRefresh, loadFeed]);
 
-  useEffect(() => {
-    loadFootball(false);
-  }, [loadFootball]);
-
-  // Automatic background refresh for live sports (30s) and breaking news (90s)
-  useEffect(() => {
-    if (!prefs.autoRefresh) return;
-    const sportsTimer = window.setInterval(() => {
-      loadFootball(false);
-    }, 30_000);
-    const newsTimer = window.setInterval(() => {
-      loadNews(false);
-    }, 90_000);
-    return () => {
-      window.clearInterval(sportsTimer);
-      window.clearInterval(newsTimer);
-    };
-  }, [prefs.autoRefresh, loadFootball, loadNews]);
-
-  // Refresh immediately when returning to the app/tab
-  useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === 'visible' && prefs.autoRefresh) {
-        loadFootball(false);
-        loadNews(false);
-      }
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [prefs.autoRefresh, loadFootball, loadNews]);
-
-  const savedIds = useMemo(
-    () => new Set(savedArticles.map((a) => a.id)),
-    [savedArticles]
+  const bookmarkedIds = useMemo(
+    () => new Set(bookmarks.map((b) => b.id)),
+    [bookmarks]
   );
-  const followedSet = useMemo(
-    () => new Set(followedMatchIds),
-    [followedMatchIds]
+  const favoriteTeamIds = useMemo(
+    () => new Set(favoriteTeams.map((t) => t.teamId)),
+    [favoriteTeams]
   );
-  const unreadNotifCount = useMemo(
-    () => notifications.filter((n) => !n.read).length,
-    [notifications]
+  const favoriteSportSlugs = useMemo(
+    () => new Set(favoriteSports.map((s) => s.slug)),
+    [favoriteSports]
   );
 
-  const handleToggleSaveArticle = (article: NewsArticle) => {
-    setSavedArticles((prev) => {
-      const exists = prev.some((a) => a.id === article.id);
-      if (exists) {
-        showToast('Removed bookmark', article.title);
-        return prev.filter((a) => a.id !== article.id);
-      }
-      showToast('Saved for later', article.title);
-      return [article, ...prev];
-    });
-  };
+  const handleToggleBookmark = async (article: NewsArticle) => {
+    const exists = bookmarkedIds.has(article.id);
+    const next = exists
+      ? bookmarks.filter((b) => b.id !== article.id)
+      : [article, ...bookmarks];
+    setBookmarks(next);
 
-  const handleShareArticle = async (article: NewsArticle) => {
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    if (user) {
       try {
-        await navigator.share({
-          title: article.title,
-          text: article.summary,
-          url: article.url,
-        });
-        return;
+        if (exists) await removeUserBookmark(article.id);
+        else await saveUserBookmark(article);
       } catch {
-        // Fallback to clipboard copy
+        // ignore network error
       }
-    }
-    try {
-      await navigator.clipboard.writeText(article.url);
-      showToast('Link copied', article.title);
-    } catch {
-      showToast('Share ready', article.url);
+    } else {
+      window.localStorage.setItem(GUEST_BOOKMARKS_KEY, JSON.stringify(next));
     }
   };
 
-  const handleToggleFollowMatch = (match: FootballMatch) => {
-    setFollowedMatchIds((prev) => {
-      const exists = prev.includes(match.id);
-      if (exists) {
-        showToast(
-          'Match alerts off',
-          `${match.homeTeam.shortName} vs ${match.awayTeam.shortName}`
-        );
-        return prev.filter((id) => id !== match.id);
+  const handleToggleFavoriteTeam = async (team: FavoriteTeam) => {
+    const exists = favoriteTeamIds.has(team.teamId);
+    const next = exists
+      ? favoriteTeams.filter((t) => t.teamId !== team.teamId)
+      : [team, ...favoriteTeams];
+    setFavoriteTeams(next);
+
+    if (user) {
+      try {
+        if (exists) await removeFavoriteTeam(team.teamId);
+        else await addFavoriteTeam(team);
+      } catch {
+        // ignore
       }
-      showToast(
-        'Goal alerts enabled',
-        `${match.homeTeam.shortName} vs ${match.awayTeam.shortName}`
-      );
-      return [...prev, match.id];
+    } else {
+      window.localStorage.setItem(GUEST_TEAMS_KEY, JSON.stringify(next));
+    }
+  };
+
+  const handleToggleFavoriteSport = async (slug: string, name: string) => {
+    const exists = favoriteSportSlugs.has(slug);
+    const next = exists
+      ? favoriteSports.filter((s) => s.slug !== slug)
+      : [{ slug, name }, ...favoriteSports];
+    setFavoriteSports(next);
+
+    if (user) {
+      try {
+        if (exists) await removeFavoriteSport(slug);
+        else await addFavoriteSport({ slug, name });
+      } catch {
+        // ignore
+      }
+    } else {
+      window.localStorage.setItem(GUEST_SPORTS_KEY, JSON.stringify(next));
+    }
+  };
+
+  const handleOpenArticle = async (article: NewsArticle) => {
+    setActiveArticle(article);
+    const item: ReadingHistoryItem = {
+      id: article.id,
+      title: article.title,
+      url: article.url,
+      sourceName: article.sourceName,
+      category: article.category,
+      readAt: new Date().toISOString(),
+    };
+    const next = [item, ...history.filter((h) => h.id !== article.id)].slice(0, 50);
+    setHistory(next);
+    if (user) {
+      recordReadingHistory(article).catch(() => {});
+    } else {
+      window.localStorage.setItem(GUEST_HISTORY_KEY, JSON.stringify(next));
+    }
+  };
+
+  const handleUpdatePreferences = (patch: Partial<UserPreferences>) => {
+    setPreferences((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.region) setRegion(patch.region);
+      if (patch.country) setCountry(patch.country);
+      if (patch.language) setLanguage(patch.language);
+      if (user) {
+        saveUserPreferences(next).catch(() => {});
+      }
+      return next;
     });
   };
 
-  const handleEnableBrowserPush = async () => {
-    const status = await requestBrowserPushPermission();
-    setPushStatus(status);
-    if (status === 'granted') {
-      setPrefs((p) => ({ ...p, browserPushEnabled: true }));
-      showToast(
-        'Notifications enabled',
-        'You will receive live goal & breaking news alerts.'
-      );
-    }
-  };
-
-  const handleNavigate = (tab: NavTab, category?: NewsCategory) => {
-    setActiveTab(tab);
-    if (category) {
-      setSelectedCategory(category);
-      setShowSavedOnly(false);
-    }
+  const navigate = (
+    target: NavPage,
+    opts?: { region?: NewsRegion; category?: NewsCategory; sportSlug?: string }
+  ) => {
+    if (opts?.region) setRegion(opts.region);
+    if (opts?.category) setCategory(opts.category);
+    if (opts?.sportSlug) setSelectedSportSlug(opts.sportSlug);
+    setPage(target);
+    setDrawerOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const navItems: Array<{
-    id: NavTab;
-    label: string;
-    icon: typeof Home;
-    badge?: number;
-  }> = [
+  const unreadCount = notifications.filter((n) => !n.read).length;
+
+  const navItems: Array<{ id: NavPage; label: string; icon: typeof Home }> = [
     { id: 'home', label: 'Home', icon: Home },
-    { id: 'news', label: 'News', icon: Newspaper },
-    {
-      id: 'sports',
-      label: 'Live Sports',
-      icon: Trophy,
-      badge: matchCounts.live > 0 ? matchCounts.live : undefined,
-    },
+    { id: 'world-news', label: 'World News', icon: Globe },
+    { id: 'live-tv', label: 'Live TV', icon: Tv },
+    { id: 'live-sports', label: 'Live Sports', icon: Radio },
+    { id: 'football', label: 'Football', icon: Shield },
+    { id: 'other-sports', label: 'Other Sports', icon: Trophy },
     { id: 'search', label: 'Search', icon: Search },
+    { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark },
+    { id: 'notifications', label: 'Notifications', icon: Bell },
     { id: 'profile', label: 'Profile', icon: User },
+    { id: 'settings', label: 'Settings', icon: Settings },
+    { id: 'about', label: 'About', icon: Info },
   ];
 
   return (
     <div className="min-h-screen bg-stone-50 text-stone-950 dark:bg-[#0B0D11] dark:text-stone-100 flex flex-col">
-      {/* Top Bar (3-zone contract) */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B0D11]/95 backdrop-blur-md border-b border-stone-200 dark:border-white/10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
-          <button
-            type="button"
-            onClick={() => handleNavigate('home')}
-            className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 rounded-lg"
-          >
-            <img
-              src="/icon.svg"
-              alt=""
-              aria-hidden="true"
-              className="w-7 h-7 rounded-lg"
-            />
-            <span className="font-display text-lg font-bold tracking-tight text-stone-950 dark:text-white">
-              WHAT&apos;S NEW
-            </span>
-          </button>
+      {/* Top Navigation Header */}
+      <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#0B0D11]/95 backdrop-blur-md border-b border-stone-200 dark:border-white/10">
+        <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => navigate('home')}
+              className="flex items-center gap-2.5 text-left min-w-0"
+            >
+              <img src="/icon.svg" alt="" className="w-9 h-9 rounded-xl shrink-0" />
+              <div className="min-w-0">
+                <p className="font-display text-lg font-bold tracking-tight leading-none text-stone-950 dark:text-white">
+                  YOURSNWEWS
+                </p>
+                <p className="text-[10px] font-mono text-rose-600 dark:text-rose-400 truncate mt-0.5">
+                  The World. Live. In One Place.
+                </p>
+              </div>
+            </button>
+          </div>
 
+          {/* Desktop Horizontal Primary Nav */}
           <nav
             aria-label="Primary navigation"
-            className="hidden lg:flex items-center gap-6"
+            className="hidden xl:flex items-center gap-1"
           >
-            {navItems.map((item) => {
-              const active = activeTab === item.id;
+            {navItems.slice(0, 7).map((item) => {
+              const Icon = item.icon;
+              const active = page === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => handleNavigate(item.id)}
-                  className={`min-h-[40px] px-1 text-sm font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors flex items-center gap-1.5 ${
+                  onClick={() => navigate(item.id)}
+                  className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
                     active
-                      ? 'border-red-600 text-stone-950 dark:text-white'
-                      : 'border-transparent text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-white'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/5'
                   }`}
                 >
+                  <Icon className="w-3.5 h-3.5" />
                   <span>{item.label}</span>
-                  {item.badge !== undefined && (
-                    <span className="font-mono text-[11px] font-bold text-red-600 dark:text-red-400 tabular-nums">
-                      ({item.badge})
-                    </span>
-                  )}
                 </button>
               );
             })}
           </nav>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* Utility Actions */}
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => {
-                setNotifOpen(true);
-                setNotifications((prev) =>
-                  prev.map((n) => ({ ...n, read: true }))
-                );
-              }}
-              aria-label="Open notifications"
-              className="relative min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/10 transition-colors"
+              onClick={() =>
+                handleUpdatePreferences({
+                  theme: preferences.theme === 'dark' ? 'light' : 'dark',
+                })
+              }
+              aria-label="Toggle dark or light theme"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/5"
             >
-              <Bell className="w-5 h-5" />
-              {unreadNotifCount > 0 && (
-                <span className="absolute top-2 right-2 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white font-mono text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
-                </span>
+              {preferences.theme === 'dark' ? (
+                <Sun className="w-4 h-4" />
+              ) : (
+                <Moon className="w-4 h-4" />
               )}
             </button>
 
             <button
               type="button"
-              onClick={() =>
-                setPrefs((p) => ({
-                  ...p,
-                  theme: p.theme === 'dark' ? 'light' : 'dark',
-                }))
-              }
-              aria-label={
-                prefs.theme === 'dark'
-                  ? 'Switch to light theme'
-                  : 'Switch to dark theme'
-              }
-              className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/10 transition-colors"
+              onClick={() => setAlertsSheetOpen(true)}
+              aria-label="Open notifications"
+              className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/5"
             >
-              {prefs.theme === 'dark' ? (
-                <Sun className="w-5 h-5" />
-              ) : (
-                <Moon className="w-5 h-5" />
+              <Bell className="w-4 h-4" />
+              {unreadCount > 0 && (
+                <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-rose-600" />
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('profile')}
+              aria-label="Open user profile"
+              className="hidden sm:inline-flex min-h-[40px] px-3 rounded-xl border border-stone-200 dark:border-white/10 text-xs font-semibold items-center gap-1.5"
+            >
+              <User className="w-3.5 h-3.5 text-rose-500" />
+              <span>{user ? user.displayName : 'Account'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              aria-label="Open all 11 pages menu"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-stone-100 dark:bg-white/5 text-stone-800 dark:text-white"
+            >
+              <Menu className="w-5 h-5" />
             </button>
           </div>
         </div>
       </header>
 
-      {/* Floating Notification Toast Banner */}
-      {bannerToast && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-md">
-          <div
-            role="status"
-            onClick={() => {
-              if (bannerToast.targetTab) {
-                handleNavigate(bannerToast.targetTab);
-              }
-              setBannerToast(null);
-            }}
-            className="cursor-pointer rounded-2xl bg-stone-900 dark:bg-[#19202E] text-white border border-white/15 shadow-xl px-4 py-3 flex items-start justify-between gap-3"
-          >
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-red-400">
-                {bannerToast.title}
-              </p>
-              <p className="text-xs text-stone-200 truncate mt-0.5">
-                {bannerToast.body}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setBannerToast(null);
-              }}
-              aria-label="Dismiss notification"
-              className="min-h-[32px] min-w-[32px] flex items-center justify-center text-stone-400 hover:text-white shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-5 pb-24 lg:pb-12">
-        {activeTab === 'home' && (
+      {/* Main Content */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 pt-6 pb-24 xl:pb-10">
+        {page === 'home' && (
           <HomeView
-            news={news}
+            articles={articles}
+            breaking={breaking}
+            trending={trending}
             matches={matches}
-            loadingNews={loadingNews}
-            loadingMatches={loadingMatches}
-            newsError={newsError}
-            footballError={footballError}
+            liveChannels={liveChannels}
+            otherSportsHighlight={otherSportsHighlight}
             newsProvider={newsProvider}
-            footballProvider={footballProvider}
-            prefs={prefs}
-            savedIds={savedIds}
-            followedMatchIds={followedSet}
-            onToggleSave={handleToggleSaveArticle}
-            onShareArticle={handleShareArticle}
-            onToggleFollowMatch={handleToggleFollowMatch}
-            onNavigate={handleNavigate}
-            onRefreshAll={() => {
-              loadNews(true);
-              loadFootball(true);
-            }}
-          />
-        )}
-
-        {activeTab === 'news' && (
-          <NewsView
-            articles={news}
-            savedArticles={savedArticles}
-            selectedCategory={selectedCategory}
-            country={prefs.country}
-            language={prefs.language}
-            provider={newsProvider}
+            sportsProvider={sportsProvider}
+            lastUpdatedIso={newsFetchedAt}
             loading={loadingNews}
-            error={newsError}
-            showSavedOnly={showSavedOnly}
-            savedIds={savedIds}
-            onSelectCategory={(cat) => {
-              setShowSavedOnly(false);
-              setSelectedCategory(cat);
+            region={region}
+            favoriteTeams={favoriteTeams}
+            favoriteSports={favoriteSports}
+            bookmarkedIds={bookmarkedIds}
+            onRefresh={() => loadFeed({ force: true, appendPage: 1 })}
+            onNavigate={navigate}
+            onQuickSearch={(q) => {
+              setSearchQuery(q);
+              navigate('search');
             }}
-            onChangeCountry={(country) => setPrefs((p) => ({ ...p, country }))}
-            onChangeLanguage={(language) =>
-              setPrefs((p) => ({ ...p, language }))
-            }
-            onToggleSavedOnly={() => setShowSavedOnly((s) => !s)}
-            onToggleSave={handleToggleSaveArticle}
-            onShareArticle={handleShareArticle}
-            onRefresh={() => loadNews(true)}
+            onToggleBookmark={handleToggleBookmark}
+            onOpenArticle={handleOpenArticle}
+            onOpenMatch={setActiveMatch}
+            onOpenLiveChannel={(channelId) => {
+              setSelectedChannelId(channelId);
+              navigate('live-tv');
+            }}
           />
         )}
 
-        {activeTab === 'sports' && (
-          <LiveSportsView
-            matches={matches}
-            counts={matchCounts}
-            selectedDate={matchesDate}
-            provider={footballProvider}
-            loading={loadingMatches}
-            error={footballError}
-            followedMatchIds={followedSet}
-            onChangeDate={(date) => setMatchesDate(date)}
-            onToggleFollowMatch={handleToggleFollowMatch}
-            onRefresh={() => loadFootball(true)}
+        {page === 'live-tv' && (
+          <LiveTVView initialChannelId={selectedChannelId} />
+        )}
+
+        {page === 'world-news' && (
+          <WorldNewsView
+            articles={articles}
+            breaking={breaking}
+            trending={trending}
+            total={newsTotal}
+            hasMore={newsHasMore}
+            provider={newsProvider}
+            fetchedAt={newsFetchedAt}
+            loading={loadingNews}
+            loadingMore={loadingMoreNews}
+            region={region}
+            category={category}
+            country={country}
+            language={language}
+            bookmarkedIds={bookmarkedIds}
+            onRegionChange={setRegion}
+            onCategoryChange={setCategory}
+            onCountryChange={setCountry}
+            onLanguageChange={setLanguage}
+            onRefresh={() => loadFeed({ force: true, appendPage: 1 })}
+            onLoadMore={() => loadFeed({ appendPage: newsPage + 1 })}
+            onToggleBookmark={handleToggleBookmark}
+            onOpenArticle={handleOpenArticle}
           />
         )}
 
-        {activeTab === 'search' && (
+        {page === 'football' && (
+          <FootballCenterView
+            initialMatches={matches}
+            favoriteTeamIds={favoriteTeamIds}
+            onToggleFavoriteTeam={handleToggleFavoriteTeam}
+            onOpenMatch={setActiveMatch}
+          />
+        )}
+
+        {(page === 'live-sports' || page === 'other-sports') && (
+          <AllSportsView
+            mode={page}
+            selectedSportSlug={selectedSportSlug}
+            favoriteSportSlugs={favoriteSportSlugs}
+            favoriteTeamIds={favoriteTeamIds}
+            onSelectSport={setSelectedSportSlug}
+            onToggleFavoriteSport={handleToggleFavoriteSport}
+            onToggleFavoriteTeam={handleToggleFavoriteTeam}
+            onOpenMatch={setActiveMatch}
+            onOpenLiveChannel={(channelId) => {
+              setSelectedChannelId(channelId);
+              navigate('live-tv');
+            }}
+          />
+        )}
+
+        {page === 'search' && (
           <SearchView
-            country={prefs.country}
-            language={prefs.language}
-            savedIds={savedIds}
-            followedMatchIds={followedSet}
-            onToggleSave={handleToggleSaveArticle}
-            onShareArticle={handleShareArticle}
-            onToggleFollowMatch={handleToggleFollowMatch}
+            initialQuery={searchQuery}
+            country={country}
+            language={language}
+            bookmarkedIds={bookmarkedIds}
+            favoriteTeamIds={favoriteTeamIds}
+            onToggleBookmark={handleToggleBookmark}
+            onToggleFavoriteTeam={handleToggleFavoriteTeam}
+            onOpenArticle={handleOpenArticle}
+            onOpenMatch={setActiveMatch}
+            onOpenLiveChannel={(channelId) => {
+              setSelectedChannelId(channelId);
+              navigate('live-tv');
+            }}
+            onNavigate={navigate}
           />
         )}
 
-        {activeTab === 'profile' && (
-          <ProfileView
-            prefs={prefs}
-            healthStatus={healthStatus}
-            pushStatus={pushStatus}
-            savedArticles={savedArticles}
-            followedMatches={matches.filter((m) => followedSet.has(m.id))}
-            onUpdatePrefs={(patch) => setPrefs((p) => ({ ...p, ...patch }))}
-            onRequestPushPermission={handleEnableBrowserPush}
-            onNavigate={handleNavigate}
-            onOpenNotifications={() => setNotifOpen(true)}
+        {page === 'bookmarks' && (
+          <BookmarksView
+            bookmarks={bookmarks}
+            favoriteTeams={favoriteTeams}
+            favoriteSports={favoriteSports}
+            isSignedIn={Boolean(user)}
+            onToggleBookmark={handleToggleBookmark}
+            onRemoveTeam={handleToggleFavoriteTeam}
+            onRemoveSport={(sp) => handleToggleFavoriteSport(sp.slug, sp.name)}
+            onOpenArticle={handleOpenArticle}
+            onNavigate={navigate}
           />
         )}
+
+        {page === 'notifications' && (
+          <NotificationsView
+            notifications={notifications}
+            preferences={preferences}
+            soundMuted={soundMuted}
+            onToggleSound={() => {
+              const next = !soundMuted;
+              setSoundMuted(next);
+              setNotificationSoundMuted(next);
+            }}
+            onEnablePush={async () => {
+              const status = await requestBrowserPushPermission();
+              if (status === 'granted') {
+                handleUpdatePreferences({ browserPush: true });
+              }
+            }}
+            onTogglePref={(key) =>
+              handleUpdatePreferences({ [key]: !preferences[key] })
+            }
+            onMarkAllRead={() =>
+              setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+            }
+            onClearAll={() => setNotifications([])}
+            onOpenTarget={(target) => {
+              if (target) navigate(target);
+            }}
+          />
+        )}
+
+        {page === 'profile' && (
+          <ProfileView
+            user={user}
+            bookmarks={bookmarks}
+            favoriteTeams={favoriteTeams}
+            favoriteSports={favoriteSports}
+            history={history}
+            onAuthSuccess={(acc) => {
+              setUser(acc);
+              syncSignedInLibrary();
+            }}
+            onLoggedOut={() => {
+              setUser(null);
+              setBookmarks(loadJson<NewsArticle[]>(GUEST_BOOKMARKS_KEY, []));
+              setFavoriteTeams(loadJson<FavoriteTeam[]>(GUEST_TEAMS_KEY, []));
+              setFavoriteSports(loadJson<FavoriteSport[]>(GUEST_SPORTS_KEY, []));
+              setHistory(loadJson<ReadingHistoryItem[]>(GUEST_HISTORY_KEY, []));
+            }}
+            onNavigate={navigate}
+          />
+        )}
+
+        {page === 'settings' && (
+          <SettingsView
+            preferences={preferences}
+            health={health}
+            isSignedIn={Boolean(user)}
+            onUpdatePreferences={handleUpdatePreferences}
+          />
+        )}
+
+        {page === 'about' && <AboutView />}
       </main>
 
-      {/* Mobile Bottom Navigation Bar */}
+      {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#0B0D11]/95 backdrop-blur-md border-t border-stone-200 dark:border-white/10 pb-safe"
+        className="xl:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-[#0B0D11]/95 backdrop-blur-md border-t border-stone-200 dark:border-white/10 pb-safe"
       >
-        <div className="grid grid-cols-5 h-15">
-          {navItems.map((item) => {
+        <div className="grid grid-cols-5">
+          {(
+            [
+              { id: 'home', label: 'Home', icon: Home },
+              { id: 'world-news', label: 'News', icon: Globe },
+              { id: 'live-tv', label: 'Live TV', icon: Tv },
+              { id: 'football', label: 'Football', icon: Shield },
+              { id: 'search', label: 'Search', icon: Search },
+            ] as const
+          ).map((item) => {
             const Icon = item.icon;
-            const active = activeTab === item.id;
+            const active = page === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => handleNavigate(item.id)}
-                className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                onClick={() => navigate(item.id)}
+                className={`min-h-[54px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${
                   active
-                    ? 'text-red-600 dark:text-red-400'
-                    : 'text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-white'
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-stone-500 dark:text-stone-400'
                 }`}
               >
-                <div className="relative">
-                  <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 2} />
-                  {item.badge !== undefined && (
-                    <span className="absolute -top-1 -right-2 min-w-[14px] h-3.5 px-1 rounded-full bg-red-600 text-white font-mono text-[9px] font-bold flex items-center justify-center tabular-nums">
-                      {item.badge}
-                    </span>
-                  )}
-                </div>
-                <span className="text-[10px] font-semibold tracking-tight whitespace-nowrap">
-                  {item.label}
-                </span>
+                <Icon className="w-4 h-4" />
+                <span>{item.label}</span>
               </button>
             );
           })}
         </div>
       </nav>
 
+      {/* Full 11-Page Navigation Drawer */}
+      {drawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/65 backdrop-blur-sm"
+          onClick={() => setDrawerOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="YOURSNWEWS directory"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs h-full bg-white dark:bg-[#121620] border-l border-stone-200 dark:border-white/10 p-5 flex flex-col justify-between overflow-y-auto"
+          >
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <p className="font-display text-lg font-bold text-stone-950 dark:text-white">
+                  YOURSNWEWS
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label="Close navigation menu"
+                  className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center text-stone-500"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = page === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigate(item.id)}
+                      className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center justify-between text-sm font-semibold transition-colors ${
+                        active
+                          ? 'bg-rose-600 text-white'
+                          : 'text-stone-800 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/5'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-3">
+                        <Icon className="w-4 h-4" />
+                        <span>{item.label}</span>
+                      </span>
+                      {item.id === 'notifications' && unreadCount > 0 && (
+                        <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-rose-500/20">
+                          {unreadCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-stone-200 dark:border-white/10 space-y-2">
+              <a
+                href="/api/download/yoursnwews.zip"
+                download="YOURSNWEWS.zip"
+                className="w-full min-h-[44px] rounded-xl bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-xs font-semibold flex items-center justify-center"
+              >
+                Download YOURSNWEWS.zip
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
       <NotificationsSheet
-        open={notifOpen}
+        open={alertsSheetOpen}
         notifications={notifications}
-        pushStatus={pushStatus}
-        onClose={() => setNotifOpen(false)}
-        onMarkAllRead={() =>
-          setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
-        }
-        onClearAll={() => setNotifications([])}
-        onEnablePush={handleEnableBrowserPush}
-        onSelectNotification={(notif) => {
-          setNotifOpen(false);
-          if (notif.targetTab) {
-            handleNavigate(notif.targetTab);
-          }
+        onClose={() => setAlertsSheetOpen(false)}
+        onOpenFullPage={() => navigate('notifications')}
+        onOpenTarget={(target) => {
+          if (target) navigate(target);
         }}
+      />
+
+      <ArticleDetailModal
+        article={activeArticle}
+        isBookmarked={activeArticle ? bookmarkedIds.has(activeArticle.id) : false}
+        onClose={() => setActiveArticle(null)}
+        onToggleBookmark={handleToggleBookmark}
+      />
+
+      <MatchDetailModal
+        match={activeMatch}
+        allMatches={matches}
+        favoriteTeamIds={favoriteTeamIds}
+        onToggleFavoriteTeam={handleToggleFavoriteTeam}
+        onClose={() => setActiveMatch(null)}
       />
 
       <OfflineIndicator />

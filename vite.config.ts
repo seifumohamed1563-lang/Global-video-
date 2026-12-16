@@ -27,6 +27,7 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
@@ -84,8 +85,20 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/hls.js')) return 'hls';
+            if (id.includes('node_modules/dashjs')) return 'dash';
+            return undefined;
+          },
+        },
+      },
+    },
     server: {
-      hmr: process.env.DISABLE_HMR !== 'true',
+      hmr: false,
+      allowedHosts: true as const,
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
   };

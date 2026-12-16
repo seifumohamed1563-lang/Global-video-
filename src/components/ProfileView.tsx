@@ -1,343 +1,317 @@
 import {
-  Bell,
   Bookmark,
-  Globe,
-  Moon,
-  RefreshCw,
+  Clock,
+  ExternalLink,
+  LogOut,
+  Settings,
   ShieldCheck,
-  Sun,
-  Volume2,
-  VolumeX,
+  Star,
+  User,
 } from 'lucide-react';
-import { COUNTRY_OPTIONS, LANGUAGE_OPTIONS } from '../data/options';
-import type { BrowserPushStatus } from '../services/pushNotifications';
+import { useState } from 'react';
+import { loginAccount, logoutAccount, registerAccount } from '../services/apiClient';
 import type {
-  FootballMatch,
-  HealthStatus,
-  NavTab,
+  FavoriteSport,
+  FavoriteTeam,
+  NavPage,
   NewsArticle,
-  UserPreferences,
+  ReadingHistoryItem,
+  UserAccount,
 } from '../types';
-import { PWAInstallButton } from './PWAInstallButton';
+import { formatRelativeTime } from './NewsCard';
 
 interface ProfileViewProps {
-  prefs: UserPreferences;
-  healthStatus: HealthStatus | null;
-  pushStatus: BrowserPushStatus;
-  savedArticles: NewsArticle[];
-  followedMatches: FootballMatch[];
-  onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
-  onRequestPushPermission: () => void;
-  onNavigate: (tab: NavTab) => void;
-  onOpenNotifications: () => void;
+  user: UserAccount | null;
+  bookmarks: NewsArticle[];
+  favoriteTeams: FavoriteTeam[];
+  favoriteSports: FavoriteSport[];
+  history: ReadingHistoryItem[];
+  onAuthSuccess: (user: UserAccount) => void;
+  onLoggedOut: () => void;
+  onNavigate: (page: NavPage) => void;
 }
 
 export function ProfileView({
-  prefs,
-  healthStatus,
-  pushStatus,
-  savedArticles,
-  followedMatches,
-  onUpdatePrefs,
-  onRequestPushPermission,
+  user,
+  bookmarks,
+  favoriteTeams,
+  favoriteSports,
+  history,
+  onAuthSuccess,
+  onLoggedOut,
   onNavigate,
-  onOpenNotifications,
 }: ProfileViewProps) {
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [email, setEmail] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSubmitting(true);
+    try {
+      if (authMode === 'register') {
+        const res = await registerAccount({ email, displayName, password });
+        onAuthSuccess(res.user);
+      } else {
+        const res = await loginAccount({ email, password });
+        onAuthSuccess(res.user);
+      }
+      setPassword('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await logoutAccount();
+    onLoggedOut();
+  };
+
   return (
-    <div className="max-w-3xl mx-auto space-y-6 pb-8">
-      <div className="pb-4 border-b border-stone-200 dark:border-white/10 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+    <div className="space-y-6 pb-8">
+      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
-          <p className="text-xs font-medium text-stone-500 dark:text-stone-400">
-            Personalize region, language, alerts &amp; API providers
-          </p>
-          <h1 className="mt-1 font-display text-2xl sm:text-3xl font-bold tracking-tight text-stone-950 dark:text-white">
-            Profile &amp; Settings
+          <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-rose-600 dark:text-rose-400 font-semibold mb-1">
+            <User className="w-3.5 h-3.5" />
+            <span>Account &amp; Reading History</span>
+          </div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-stone-950 dark:text-white">
+            {user ? `Welcome, ${user.displayName}` : 'YOURSNWEWS Account & Guest Access'}
           </h1>
         </div>
-        <PWAInstallButton />
-      </div>
-
-      {/* Quick stats */}
-      <div className="grid grid-cols-2 gap-3">
-        <button
-          type="button"
-          onClick={() => onNavigate('news')}
-          className="p-4 rounded-2xl bg-white dark:bg-[#131720] border border-stone-200 dark:border-white/10 text-left hover:border-red-500/40 transition-colors"
-        >
-          <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
-            <Bookmark className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-            <span>Saved Articles</span>
-          </div>
-          <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-stone-950 dark:text-white">
-            {savedArticles.length}
-          </p>
-        </button>
 
         <button
           type="button"
-          onClick={() => onNavigate('sports')}
-          className="p-4 rounded-2xl bg-white dark:bg-[#131720] border border-stone-200 dark:border-white/10 text-left hover:border-red-500/40 transition-colors"
+          onClick={() => onNavigate('settings')}
+          className="min-h-[42px] px-4 rounded-xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#131722] text-xs font-semibold inline-flex items-center gap-2 self-start sm:self-auto"
         >
-          <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
-            <Bell className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-            <span>Followed Matches</span>
-          </div>
-          <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-stone-950 dark:text-white">
-            {followedMatches.length}
-          </p>
+          <Settings className="w-4 h-4" />
+          <span>Account Settings</span>
         </button>
-      </div>
+      </header>
 
-      {/* Country & Language */}
-      <section className="p-5 rounded-2xl bg-white dark:bg-[#131720] border border-stone-200 dark:border-white/10 space-y-4">
-        <div className="flex items-center gap-2">
-          <Globe className="w-4 h-4 text-red-600 dark:text-red-400" />
-          <h2 className="font-display text-lg font-bold text-stone-950 dark:text-white">
-            Country &amp; Language
-          </h2>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label
-              htmlFor="pref-country"
-              className="block text-xs font-semibold text-stone-600 dark:text-stone-300 mb-1.5"
-            >
-              Country / Region
-            </label>
-            <select
-              id="pref-country"
-              value={prefs.country}
-              onChange={(e) => onUpdatePrefs({ country: e.target.value })}
-              className="w-full min-h-[44px] px-3 rounded-xl bg-stone-50 dark:bg-[#0B0D11] border border-stone-200 dark:border-white/15 text-sm text-stone-900 dark:text-white"
-            >
-              {COUNTRY_OPTIONS.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="pref-language"
-              className="block text-xs font-semibold text-stone-600 dark:text-stone-300 mb-1.5"
-            >
-              Edition Language
-            </label>
-            <select
-              id="pref-language"
-              value={prefs.language}
-              onChange={(e) => onUpdatePrefs({ language: e.target.value })}
-              className="w-full min-h-[44px] px-3 rounded-xl bg-stone-50 dark:bg-[#0B0D11] border border-stone-200 dark:border-white/15 text-sm text-stone-900 dark:text-white"
-            >
-              {LANGUAGE_OPTIONS.map((l) => (
-                <option key={l.code} value={l.code}>
-                  {l.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-      </section>
-
-      {/* Theme, Auto-Refresh & Notifications */}
-      <section className="p-5 rounded-2xl bg-white dark:bg-[#131720] border border-stone-200 dark:border-white/10 space-y-4">
-        <h2 className="font-display text-lg font-bold text-stone-950 dark:text-white">
-          Preferences &amp; Alerts
-        </h2>
-
-        <div className="divide-y divide-stone-100 dark:divide-white/8">
-          <div className="py-3 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              {prefs.theme === 'dark' ? (
-                <Moon className="w-4 h-4 text-stone-500 dark:text-stone-300" />
-              ) : (
-                <Sun className="w-4 h-4 text-amber-500" />
-              )}
-              <div>
-                <p className="text-sm font-semibold text-stone-900 dark:text-white">
-                  Appearance Theme
-                </p>
-                <p className="text-xs text-stone-500 dark:text-stone-400">
-                  Switch between crisp daylight and dark reading mode
-                </p>
-              </div>
+      {user ? (
+        <section className="rounded-2xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-rose-600 text-white font-display font-bold text-lg flex items-center justify-center shrink-0">
+              {user.displayName.slice(0, 2).toUpperCase()}
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                onUpdatePrefs({
-                  theme: prefs.theme === 'dark' ? 'light' : 'dark',
-                })
-              }
-              className="min-h-[40px] px-4 rounded-xl bg-stone-100 dark:bg-white/10 text-xs font-semibold text-stone-900 dark:text-white whitespace-nowrap"
-            >
-              {prefs.theme === 'dark' ? 'Dark Mode' : 'Light Mode'}
-            </button>
+            <div>
+              <div className="flex items-center gap-2">
+                <p className="text-base font-bold text-stone-950 dark:text-white">
+                  {user.displayName}
+                </p>
+                <ShieldCheck className="w-4 h-4 text-emerald-500" />
+              </div>
+              <p className="text-xs font-mono text-stone-500 dark:text-stone-400">
+                {user.email} · Joined{' '}
+                {new Date(user.createdAt).toLocaleDateString()}
+              </p>
+            </div>
           </div>
 
-          <div className="py-3 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <RefreshCw className="w-4 h-4 text-stone-500 dark:text-stone-300" />
-              <div>
-                <p className="text-sm font-semibold text-stone-900 dark:text-white">
-                  Auto-Refresh Live Scores &amp; News
-                </p>
-                <p className="text-xs text-stone-500 dark:text-stone-400">
-                  Syncs football scores every 30s and news every 90s
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => onUpdatePrefs({ autoRefresh: !prefs.autoRefresh })}
-              className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
-                prefs.autoRefresh
-                  ? 'bg-red-600 text-white'
-                  : 'bg-stone-100 dark:bg-white/10 text-stone-700 dark:text-stone-300'
-              }`}
-            >
-              {prefs.autoRefresh ? 'Enabled' : 'Paused'}
-            </button>
-          </div>
-
-          <div className="py-3 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              {prefs.soundEnabled ? (
-                <Volume2 className="w-4 h-4 text-stone-500 dark:text-stone-300" />
-              ) : (
-                <VolumeX className="w-4 h-4 text-stone-400" />
-              )}
-              <div>
-                <p className="text-sm font-semibold text-stone-900 dark:text-white">
-                  Alert Sound Chime
-                </p>
-                <p className="text-xs text-stone-500 dark:text-stone-400">
-                  Play a chime when goals or breaking headlines arrive
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() =>
-                onUpdatePrefs({ soundEnabled: !prefs.soundEnabled })
-              }
-              className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
-                prefs.soundEnabled
-                  ? 'bg-red-600 text-white'
-                  : 'bg-stone-100 dark:bg-white/10 text-stone-700 dark:text-stone-300'
-              }`}
-            >
-              {prefs.soundEnabled ? 'On' : 'Muted'}
-            </button>
-          </div>
-
-          <div className="py-3 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <Bell className="w-4 h-4 text-stone-500 dark:text-stone-300" />
-              <div>
-                <p className="text-sm font-semibold text-stone-900 dark:text-white">
-                  Browser &amp; Android Push Notifications
-                </p>
-                <p className="text-xs text-stone-500 dark:text-stone-400">
-                  Status: <strong className="capitalize">{pushStatus}</strong>
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              {pushStatus !== 'granted' && pushStatus !== 'unsupported' && (
-                <button
-                  type="button"
-                  onClick={onRequestPushPermission}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold whitespace-nowrap"
-                >
-                  Allow Alerts
-                </button>
-              )}
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="min-h-[42px] px-4 rounded-xl border border-stone-300 dark:border-white/15 text-xs font-semibold text-stone-800 dark:text-stone-200 hover:border-rose-500/40 inline-flex items-center gap-2 self-start sm:self-center"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Log Out</span>
+          </button>
+        </section>
+      ) : (
+        <section className="grid lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-7 rounded-2xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 p-5 sm:p-6 space-y-4">
+            <div className="flex items-center gap-1.5 bg-stone-100 dark:bg-white/5 p-1 rounded-xl w-fit">
               <button
                 type="button"
-                onClick={onOpenNotifications}
-                className="min-h-[40px] px-3.5 rounded-xl bg-stone-100 dark:bg-white/10 text-xs font-semibold text-stone-900 dark:text-white whitespace-nowrap"
+                onClick={() => {
+                  setAuthMode('login');
+                  setError('');
+                }}
+                className={`min-h-[38px] px-4 rounded-lg text-xs font-semibold ${
+                  authMode === 'login'
+                    ? 'bg-rose-600 text-white'
+                    : 'text-stone-600 dark:text-stone-300'
+                }`}
               >
-                View Feed
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('register');
+                  setError('');
+                }}
+                className={`min-h-[38px] px-4 rounded-lg text-xs font-semibold ${
+                  authMode === 'register'
+                    ? 'bg-rose-600 text-white'
+                    : 'text-stone-600 dark:text-stone-300'
+                }`}
+              >
+                Create Account
               </button>
             </div>
+
+            <form onSubmit={handleSubmit} className="space-y-3">
+              {authMode === 'register' && (
+                <div>
+                  <label className="block text-xs font-mono text-stone-500 dark:text-stone-400 mb-1">
+                    Display Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={60}
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder="Abebe Bikila"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-stone-50 dark:bg-black/30 border border-stone-200 dark:border-white/10 text-sm text-stone-950 dark:text-white"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-mono text-stone-500 dark:text-stone-400 mb-1">
+                  Email Address
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="reader@example.com"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-stone-50 dark:bg-black/30 border border-stone-200 dark:border-white/10 text-sm text-stone-950 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-mono text-stone-500 dark:text-stone-400 mb-1">
+                  Password (minimum 8 characters)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-stone-50 dark:bg-black/30 border border-stone-200 dark:border-white/10 text-sm text-stone-950 dark:text-white"
+                />
+              </div>
+
+              {error && (
+                <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">
+                  {error}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition-colors disabled:opacity-50"
+              >
+                {submitting
+                  ? 'Please wait...'
+                  : authMode === 'register'
+                  ? 'Register & Sync Account'
+                  : 'Sign In to YOURSNWEWS'}
+              </button>
+            </form>
           </div>
+
+          <div className="lg:col-span-5 rounded-2xl bg-stone-100 dark:bg-[#131722] border border-stone-200 dark:border-white/10 p-5 sm:p-6 space-y-3">
+            <h2 className="font-display text-lg font-bold text-stone-950 dark:text-white">
+              Guest Browsing Active
+            </h2>
+            <p className="text-xs leading-relaxed text-stone-600 dark:text-stone-300">
+              You can read all global news, track live football scores, and follow any of the 21 sports without an account. Creating a free account saves your bookmarks, favourite clubs, reading history, and preferences to the SQLite/D1 database with salted scrypt password hashing and HttpOnly session protection.
+            </p>
+          </div>
+        </section>
+      )}
+
+      {/* Summary Stats */}
+      <section className="grid grid-cols-3 gap-3">
+        <button
+          type="button"
+          onClick={() => onNavigate('bookmarks')}
+          className="p-4 rounded-2xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 text-left hover:border-rose-500/40"
+        >
+          <Bookmark className="w-4 h-4 text-rose-500 mb-2" />
+          <p className="font-mono text-2xl font-bold tabular-nums text-stone-950 dark:text-white">
+            {bookmarks.length}
+          </p>
+          <p className="text-xs text-stone-500 dark:text-stone-400">Saved Articles</p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('bookmarks')}
+          className="p-4 rounded-2xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 text-left hover:border-rose-500/40"
+        >
+          <Star className="w-4 h-4 text-amber-500 mb-2" />
+          <p className="font-mono text-2xl font-bold tabular-nums text-stone-950 dark:text-white">
+            {favoriteTeams.length + favoriteSports.length}
+          </p>
+          <p className="text-xs text-stone-500 dark:text-stone-400">
+            Teams &amp; Sports
+          </p>
+        </button>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10">
+          <Clock className="w-4 h-4 text-emerald-500 mb-2" />
+          <p className="font-mono text-2xl font-bold tabular-nums text-stone-950 dark:text-white">
+            {history.length}
+          </p>
+          <p className="text-xs text-stone-500 dark:text-stone-400">Articles Read</p>
         </div>
       </section>
 
-      {/* Secure API Integration & Setup Instructions */}
-      <section className="p-5 rounded-2xl bg-white dark:bg-[#131720] border border-stone-200 dark:border-white/10 space-y-4">
+      {/* Reading History */}
+      <section className="rounded-2xl bg-white dark:bg-[#131722] border border-stone-200 dark:border-white/10 p-5 space-y-3">
         <div className="flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+          <Clock className="w-4 h-4 text-emerald-500" />
           <h2 className="font-display text-lg font-bold text-stone-950 dark:text-white">
-            Secure API Integration &amp; Setup Guide
+            Recent Reading History ({history.length})
           </h2>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div className="p-3.5 rounded-xl bg-stone-50 dark:bg-[#0B0D11] border border-stone-200/80 dark:border-white/10 space-y-1">
-            <p className="text-stone-500 dark:text-stone-400">
-              Active News Provider
-            </p>
-            <p className="font-semibold text-stone-900 dark:text-white">
-              {healthStatus?.providers.news || 'Global Public RSS'}
-            </p>
+        {history.length > 0 ? (
+          <div className="divide-y divide-stone-100 dark:divide-white/5">
+            {history.slice(0, 20).map((item) => (
+              <a
+                key={`${item.id}_${item.readAt}`}
+                href={item.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="py-3 flex items-center justify-between gap-3 group"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-stone-900 dark:text-stone-100 group-hover:text-rose-600 dark:group-hover:text-rose-400 truncate">
+                    {item.title}
+                  </p>
+                  <p className="text-[11px] font-mono text-stone-500 dark:text-stone-400">
+                    {item.sourceName} · {item.category} · Read{' '}
+                    {formatRelativeTime(item.readAt)}
+                  </p>
+                </div>
+                <ExternalLink className="w-4 h-4 text-stone-400 shrink-0" />
+              </a>
+            ))}
           </div>
-          <div className="p-3.5 rounded-xl bg-stone-50 dark:bg-[#0B0D11] border border-stone-200/80 dark:border-white/10 space-y-1">
-            <p className="text-stone-500 dark:text-stone-400">
-              Active Football Provider
-            </p>
-            <p className="font-semibold text-stone-900 dark:text-white">
-              {healthStatus?.providers.football || 'BBC Sport Live & OpenLigaDB'}
-            </p>
-          </div>
-        </div>
-
-        <div className="text-xs text-stone-600 dark:text-stone-300 space-y-2.5 leading-relaxed">
-          <p>
-            <strong>Server-Side Security:</strong> All news and live football
-            requests route through the Express backend (<code>/api/news</code>,{' '}
-            <code>/api/football</code>, <code>/api/search</code>). No API keys
-            are ever stored or exposed in browser code.
+        ) : (
+          <p className="text-xs text-stone-500 dark:text-stone-400">
+            Stories you open will appear here in your personal reading history.
           </p>
-          <p>
-            <strong>Zero-Key Live Mode Active:</strong> WHAT&apos;S NEW runs
-            immediately using verified real-time BBC, NYT, Al Jazeera, France 24,
-            DW, BBC Sport Scores, and OpenLigaDB feeds.
-          </p>
-          <p>
-            <strong>Optional API Upgrades:</strong> To upgrade to commercial
-            quotas, add any of these keys in your server environment Secrets
-            panel (never prefix with <code>VITE_</code>):
-          </p>
-          <ul className="list-disc list-inside space-y-1 font-mono text-[11px] text-stone-700 dark:text-stone-300">
-            <li>
-              GNEWS_API_KEY{' '}
-              {healthStatus?.configuredKeys.gnews ? '(Configured)' : '(Optional)'}
-            </li>
-            <li>
-              NEWSAPI_KEY{' '}
-              {healthStatus?.configuredKeys.newsapi
-                ? '(Configured)'
-                : '(Optional)'}
-            </li>
-            <li>
-              API_FOOTBALL_KEY{' '}
-              {healthStatus?.configuredKeys.apiFootball
-                ? '(Configured)'
-                : '(Optional)'}
-            </li>
-            <li>
-              FOOTBALL_DATA_API_KEY{' '}
-              {healthStatus?.configuredKeys.footballData
-                ? '(Configured)'
-                : '(Optional)'}
-            </li>
-          </ul>
-        </div>
+        )}
       </section>
     </div>
   );
